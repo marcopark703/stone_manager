@@ -5,13 +5,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pantech.stonemanager.protocol.MoodColorType
 import com.pantech.stonemanager.protocol.WelcomeLightType
-import com.pantech.stonemanager.visualizer.VisualizerMode
+import com.pantech.stonemanager.visualizer.MoodFadeSpeed
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -45,10 +44,7 @@ data class StonePersistedSettings(
     val lampGreen: Int = 180,
     val lampBlue: Int = 110,
     val volume: Int = 15,
-    val visualizerThrottleMs: Int = 150,
-    val visualizerLatencyOffsetMs: Int = 140,
-    val visualizerSensitivity: Float = 1.2f,
-    val visualizerMode: VisualizerMode = VisualizerMode.BEAT_PULSE,
+    val moodFadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.STONE_A2DP,
     val alarmEnabled: Boolean = false,
     val alarmHour: Int = 7,
@@ -76,10 +72,7 @@ class StonePreferences(private val context: Context) {
         val LAMP_G = intPreferencesKey("lamp_g")
         val LAMP_B = intPreferencesKey("lamp_b")
         val VOLUME = intPreferencesKey("volume")
-        val VIS_THROTTLE_MS = intPreferencesKey("vis_throttle_ms")
-        val VIS_LATENCY_MS = intPreferencesKey("vis_latency_ms")
-        val VIS_SENSITIVITY = floatPreferencesKey("vis_sensitivity")
-        val VIS_MODE = stringPreferencesKey("vis_mode")
+        val MOOD_FADE_SPEED = stringPreferencesKey("mood_fade_speed")
         val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val ALARM_ENABLED = booleanPreferencesKey("alarm_enabled")
         val ALARM_HOUR = intPreferencesKey("alarm_hour")
@@ -107,10 +100,7 @@ class StonePreferences(private val context: Context) {
             lampGreen = p[Keys.LAMP_G] ?: 180,
             lampBlue = p[Keys.LAMP_B] ?: 110,
             volume = p[Keys.VOLUME] ?: 15,
-            visualizerThrottleMs = (p[Keys.VIS_THROTTLE_MS] ?: 150).coerceIn(120, 200),
-            visualizerLatencyOffsetMs = (p[Keys.VIS_LATENCY_MS] ?: 140).coerceIn(-250, 250),
-            visualizerSensitivity = (p[Keys.VIS_SENSITIVITY] ?: 1.2f).coerceIn(0.5f, 2.5f),
-            visualizerMode = VisualizerMode.fromKey(p[Keys.VIS_MODE]),
+            moodFadeSpeed = MoodFadeSpeed.fromKey(p[Keys.MOOD_FADE_SPEED]),
             audioOutputMode = AudioOutputMode.fromKey(p[Keys.AUDIO_OUTPUT_MODE]),
             alarmEnabled = p[Keys.ALARM_ENABLED] ?: false,
             alarmHour = p[Keys.ALARM_HOUR] ?: 7,
@@ -160,16 +150,8 @@ class StonePreferences(private val context: Context) {
         context.stoneDataStore.edit { it[Keys.VOLUME] = volume }
     }
 
-    suspend fun saveVisualizerConfig(throttleMs: Int, latencyOffsetMs: Int, sensitivity: Float) {
-        context.stoneDataStore.edit {
-            it[Keys.VIS_THROTTLE_MS] = throttleMs.coerceIn(120, 200)
-            it[Keys.VIS_LATENCY_MS] = latencyOffsetMs.coerceIn(-250, 250)
-            it[Keys.VIS_SENSITIVITY] = sensitivity.coerceIn(0.5f, 2.5f)
-        }
-    }
-
-    suspend fun saveVisualizerMode(mode: VisualizerMode) {
-        context.stoneDataStore.edit { it[Keys.VIS_MODE] = mode.name }
+    suspend fun saveMoodFadeSpeed(speed: MoodFadeSpeed) {
+        context.stoneDataStore.edit { it[Keys.MOOD_FADE_SPEED] = speed.name }
     }
 
     suspend fun saveAudioOutputMode(mode: AudioOutputMode) {

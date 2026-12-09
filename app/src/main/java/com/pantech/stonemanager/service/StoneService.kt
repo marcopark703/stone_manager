@@ -132,7 +132,7 @@ class StoneService : Service() {
     private fun buildStatusNotification(): Notification {
         val s = stoneManager.state.value
         val parts = buildList {
-            if (s.visualizer.isRunning) add("뮤직 비주얼라이저 연동 중")
+            if (s.visualizer.isRunning) add("음악 무드 연동 중 · ${s.visualizer.mood.labelKo}")
             if (s.sleepTimer.isActive) {
                 val min = s.sleepTimer.remainingSeconds / 60
                 val sec = s.sleepTimer.remainingSeconds % 60

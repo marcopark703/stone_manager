@@ -79,7 +79,7 @@ import com.pantech.stonemanager.ui.components.TactilePillSlider
 import com.pantech.stonemanager.ui.screens.DiagnosticsAndNfcSection
 import com.pantech.stonemanager.ui.screens.MoodLampSection
 import com.pantech.stonemanager.ui.screens.ScheduleSection
-import com.pantech.stonemanager.ui.screens.VisualizerSection
+import com.pantech.stonemanager.ui.screens.MusicMoodSection
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
 import com.pantech.stonemanager.ui.theme.StoneTheme
 
@@ -88,7 +88,7 @@ private enum class StoneTab(
     val icon: ImageVector
 ) {
     MOOD("무드등", Icons.Rounded.Lightbulb),
-    VISUALIZER("비주얼라이저", Icons.Rounded.GraphicEq),
+    MUSIC("음악 무드", Icons.Rounded.GraphicEq),
     SCHEDULE("알람 · 취침", Icons.Rounded.Alarm),
     DIAGNOSTICS("NFC · 진단", Icons.Rounded.Nfc)
 }
@@ -377,7 +377,6 @@ private fun CompactContent(
                     red = activeRed,
                     green = activeGreen,
                     blue = activeBlue,
-                    isBeat = state.visualizer.isBeat,
                     size = 104.dp,
                     onTogglePower = { manager.setLampPower(!state.lampOn) }
                 )
@@ -446,7 +445,7 @@ private fun CompactContent(
 
                     Text(
                         text = if (state.visualizer.isRunning) {
-                            "비트 연동 중 (${"%.1f".format(state.visualizer.packetsPerSecond)} Hz)"
+                            "음악 무드 연동 중 · ${state.visualizer.mood.labelKo}"
                         } else {
                             "${state.lampPattern.labelKo} · 밝기 ${state.lampBrightness}%"
                         },
@@ -536,7 +535,6 @@ private fun TwoPaneContent(
                         red = activeRed,
                         green = activeGreen,
                         blue = activeBlue,
-                        isBeat = state.visualizer.isBeat,
                         size = 196.dp,
                         onTogglePower = { manager.setLampPower(!state.lampOn) }
                     )
@@ -753,18 +751,18 @@ private fun ActiveTabBody(
                 onColorChange = { r, g, b, commit -> manager.setLampColor(r, g, b, forceImmediate = commit) }
             )
 
-            StoneTab.VISUALIZER -> VisualizerSection(
+            StoneTab.MUSIC -> MusicMoodSection(
                 state = state,
                 permissions = permissions,
                 onRequestAudioPermission = onRequestPermissions,
-                onToggleVisualizer = {
-                    if (state.visualizer.isRunning) manager.stopVisualizer()
-                    else manager.startVisualizer()
+                onToggleMusicMood = {
+                    if (state.visualizer.isRunning) manager.stopMusicMood()
+                    else manager.startMusicMood()
                 },
-                onUpdateConfig = { throttle, latency, sensitivity ->
-                    manager.updateVisualizerConfig(throttle, latency, sensitivity)
-                },
-                onSelectMode = { mode -> manager.updateVisualizerMode(mode) }
+                onSelectFadeSpeed = { speed -> manager.updateMoodFadeSpeed(speed) },
+                onMediaPrevious = { manager.mediaPrevious() },
+                onMediaPlayPause = { manager.mediaTogglePlayPause() },
+                onMediaNext = { manager.mediaNext() }
             )
 
             StoneTab.SCHEDULE -> ScheduleSection(

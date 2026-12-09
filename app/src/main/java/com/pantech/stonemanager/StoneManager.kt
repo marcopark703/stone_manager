@@ -28,10 +28,10 @@ import com.pantech.stonemanager.protocol.StoneProtocolEvent
 import com.pantech.stonemanager.protocol.WelcomeLightType
 import com.pantech.stonemanager.service.StoneService
 import com.pantech.stonemanager.visualizer.LampFrame
-import com.pantech.stonemanager.visualizer.LampFrameKind
+import com.pantech.stonemanager.visualizer.MoodFadeSpeed
+import com.pantech.stonemanager.visualizer.MoodLampTelemetry
+import com.pantech.stonemanager.visualizer.Rgb
 import com.pantech.stonemanager.visualizer.StoneAudioVisualizer
-import com.pantech.stonemanager.visualizer.VisualizerMode
-import com.pantech.stonemanager.visualizer.VisualizerTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -106,12 +106,10 @@ data class StoneUiState(
     val lampGreen: Int = 180,
     val lampBlue: Int = 110,
 
-    // Visualizer
-    val visualizer: VisualizerTelemetry = VisualizerTelemetry(),
-    val visualizerThrottleMs: Int = 150,
-    val visualizerLatencyOffsetMs: Int = 140,
-    val visualizerSensitivity: Float = 1.2f,
-    val visualizerMode: VisualizerMode = VisualizerMode.BEAT_PULSE,
+    // Music mood link
+    val visualizer: MoodLampTelemetry = MoodLampTelemetry(),
+    val moodFadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED,
+    val isMusicPlaying: Boolean = false,
 
     // Alarm & Sleep
     val alarmEnabled: Boolean = false,
@@ -149,7 +147,7 @@ class StoneManager(private val appContext: Context) {
     val bluetooth = StoneBluetoothClient(appContext)
 
     private val visualizer = StoneAudioVisualizer { frame ->
-        sendVisualizerLampFrame(frame)
+        sendMoodLampFrame(frame)
     }
 
     private val _state = MutableStateFlow(
@@ -165,11 +163,13 @@ class StoneManager(private val appContext: Context) {
     private var alarmFadeJob: Job? = null
     private var pendingWelcomeAfterConnect: WelcomeLightType? = null
     private var lastManualColorSendAt = 0L
+    private var lampOnBeforeMood: Boolean? = null
 
     init {
         observePreferences()
         observeBluetooth()
         observeVisualizer()
+        startMediaPlaybackPolling()
         refreshNfcStatus()
     }
 
@@ -182,10 +182,7 @@ class StoneManager(private val appContext: Context) {
     }
 
     private fun applyPersistedSettings(prefs: StonePersistedSettings) {
-        visualizer.throttleMs = prefs.visualizerThrottleMs
-        visualizer.latencyOffsetMs = prefs.visualizerLatencyOffsetMs
-        visualizer.sensitivity = prefs.visualizerSensitivity
-        visualizer.setMode(prefs.visualizerMode)
+        visualizer.setFadeSpeed(prefs.moodFadeSpeed)
 
         _state.value = _state.value.copy(
             lastDeviceMac = prefs.lastDeviceMac,
@@ -197,10 +194,7 @@ class StoneManager(private val appContext: Context) {
             lampRed = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampRed else _state.value.lampRed,
             lampGreen = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampGreen else _state.value.lampGreen,
             lampBlue = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampBlue else _state.value.lampBlue,
-            visualizerThrottleMs = prefs.visualizerThrottleMs,
-            visualizerLatencyOffsetMs = prefs.visualizerLatencyOffsetMs,
-            visualizerSensitivity = prefs.visualizerSensitivity,
-            visualizerMode = prefs.visualizerMode,
+            moodFadeSpeed = prefs.moodFadeSpeed,
             audioOutputMode = prefs.audioOutputMode,
             alarmEnabled = prefs.alarmEnabled,
             alarmHour = prefs.alarmHour,
@@ -217,10 +211,8 @@ class StoneManager(private val appContext: Context) {
             themePreference = prefs.themePreference
         )
 
-        // Pulse mode flashes the user's own mood lamp colour/brightness.
-        val lamp = _state.value
-        visualizer.setPulseColor(lamp.lampRed, lamp.lampGreen, lamp.lampBlue)
-        visualizer.setPulseBrightness(lamp.lampBrightness)
+        // The music mood keeps its brightness anchored to the user's mood lamp brightness.
+        visualizer.setBaseBrightness(_state.value.lampBrightness)
     }
 
     private fun observeBluetooth() {
@@ -235,7 +227,7 @@ class StoneManager(private val appContext: Context) {
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
                     telemetryPollJob?.cancel()
                     if (_state.value.visualizer.isRunning) {
-                        stopVisualizer()
+                        stopMusicMood()
                     }
                 }
             }
@@ -337,7 +329,7 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun disconnect() {
-        stopVisualizer()
+        stopMusicMood()
         cancelSleepTimer()
         bluetooth.disconnect()
     }
@@ -589,7 +581,7 @@ class StoneManager(private val appContext: Context) {
                     "RUN_MOODLIGHT(B=${cur.lampBrightness}, ${cur.lampPattern.name}, RGB=${cur.lampRed},${cur.lampGreen},${cur.lampBlue})"
                 )
             } else {
-                if (cur.visualizer.isRunning) stopVisualizer()
+                if (cur.visualizer.isRunning) stopMusicMood()
                 send(AlphaSpeakCodec.setRunMoodLightStop(), "STOP_MOODLIGHT")
             }
         }
@@ -599,7 +591,7 @@ class StoneManager(private val appContext: Context) {
         val clamped = brightness.coerceIn(1, 100)
         val cur = _state.value
         _state.value = cur.copy(lampBrightness = clamped)
-        visualizer.setPulseBrightness(clamped)
+        visualizer.setBaseBrightness(clamped)
         if (!commitToDevice) return
         scope.launch {
             preferences.saveLampState(
@@ -644,8 +636,6 @@ class StoneManager(private val appContext: Context) {
             lampPattern = MoodColorType.SOLID,
             lampOn = true
         )
-        visualizer.setPulseColor(cr, cg, cb)
-
         val now = System.currentTimeMillis()
         if (!forceImmediate && now - lastManualColorSendAt < 110L) return
         lastManualColorSendAt = now
@@ -677,130 +667,127 @@ class StoneManager(private val appContext: Context) {
         scope.launch { requestInitialStatus() }
     }
 
-    // --- Visualizer Sync ---
+    // --- Music mood link ---
 
-    fun startVisualizer(): Boolean {
-        val started = visualizer.start()
+    /**
+     * Starts the music mood link: the mood lamp follows the tempo/energy colour family of whatever
+     * the phone is playing, fading slowly between colours and never going dark.
+     */
+    fun startMusicMood(): Boolean {
+        val cur = _state.value
+        if (lampOnBeforeMood == null) lampOnBeforeMood = cur.lampOn
+        val started = visualizer.start(Rgb(cur.lampRed, cur.lampGreen, cur.lampBlue))
         if (started) {
-            val cur = _state.value
+            visualizer.setBaseBrightness(cur.lampBrightness)
             _state.value = cur.copy(lampOn = true, lampPattern = MoodColorType.SOLID)
-            visualizer.setPulseColor(cur.lampRed, cur.lampGreen, cur.lampBlue)
-            visualizer.setPulseBrightness(cur.lampBrightness)
+            // Show the lamp at the user's own colour first; the mood colour fades in from there.
             scope.launch {
-                if (cur.visualizerMode == VisualizerMode.BEAT_PULSE) {
-                    // Arm beat pulse with the lamp dark: it only lights on a kick from here on.
-                    send(
-                        AlphaSpeakCodec.setRunMoodLightRun(0, MoodColorType.SOLID, 0, 0, 0),
-                        "VIS_PULSE_ARM(dark)"
-                    )
-                } else {
-                    send(
-                        AlphaSpeakCodec.setRunMoodLightRun(
-                            cur.lampBrightness,
-                            MoodColorType.SOLID,
-                            cur.lampRed,
-                            cur.lampGreen,
-                            cur.lampBlue
-                        ),
-                        "VIS_INIT_LAMP"
-                    )
-                }
+                send(
+                    AlphaSpeakCodec.setRunMoodLightRun(
+                        cur.lampBrightness,
+                        MoodColorType.SOLID,
+                        cur.lampRed,
+                        cur.lampGreen,
+                        cur.lampBlue
+                    ),
+                    "MOOD_INIT_LAMP"
+                )
             }
             startForegroundServiceAction(StoneService.ACTION_SYNC_NOTIFICATION)
         }
         return started
     }
 
-    fun stopVisualizer() {
-        val wasPulse = _state.value.visualizerMode == VisualizerMode.BEAT_PULSE
+    fun stopMusicMood() {
         visualizer.stop()
         val cur = _state.value
-        // Pulse mode leaves the lamp dark on purpose; put the user's own lamp state back.
-        if (wasPulse && cur.connectionStatus == ConnectionStatus.CONNECTED) {
+        val restoreOn = lampOnBeforeMood ?: cur.lampOn
+        lampOnBeforeMood = null
+        _state.value = cur.copy(lampOn = restoreOn)
+        if (cur.connectionStatus == ConnectionStatus.CONNECTED) {
             scope.launch {
-                if (cur.lampOn) {
+                if (restoreOn) {
                     send(
                         AlphaSpeakCodec.setRunMoodLightRun(
                             cur.lampBrightness,
-                            MoodColorType.SOLID,
+                            cur.lampPattern,
                             cur.lampRed,
                             cur.lampGreen,
                             cur.lampBlue
                         ),
-                        "VIS_RESTORE_LAMP"
+                        "MOOD_RESTORE_LAMP"
                     )
                 } else {
-                    send(AlphaSpeakCodec.setRunMoodLightStop(), "VIS_RESTORE_OFF")
+                    send(AlphaSpeakCodec.setRunMoodLightStop(), "MOOD_RESTORE_OFF")
                 }
             }
         }
         updateServiceNotificationState()
     }
 
-    fun updateVisualizerMode(mode: VisualizerMode) {
-        visualizer.setMode(mode)
-        _state.value = _state.value.copy(visualizerMode = mode)
-        scope.launch { preferences.saveVisualizerMode(mode) }
+    fun updateMoodFadeSpeed(speed: MoodFadeSpeed) {
+        visualizer.setFadeSpeed(speed)
+        _state.value = _state.value.copy(moodFadeSpeed = speed)
+        scope.launch { preferences.saveMoodFadeSpeed(speed) }
     }
 
-    fun updateVisualizerConfig(throttleMs: Int, latencyOffsetMs: Int, sensitivity: Float) {
-        val t = throttleMs.coerceIn(120, 200)
-        val l = latencyOffsetMs.coerceIn(-250, 250)
-        val s = sensitivity.coerceIn(0.5f, 2.5f)
-        visualizer.throttleMs = t
-        visualizer.latencyOffsetMs = l
-        visualizer.sensitivity = s
-        _state.value = _state.value.copy(
-            visualizerThrottleMs = t,
-            visualizerLatencyOffsetMs = l,
-            visualizerSensitivity = s
-        )
-        scope.launch { preferences.saveVisualizerConfig(t, l, s) }
-    }
-
-    private suspend fun sendVisualizerLampFrame(frame: LampFrame) {
+    private suspend fun sendMoodLampFrame(frame: LampFrame) {
         if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        when (frame.kind) {
-            LampFrameKind.PULSE_ON -> {
-                // Do not touch the persisted lamp brightness: the pulse is momentary.
-                send(
-                    AlphaSpeakCodec.setRunMoodLightRun(
-                        frame.brightness,
-                        MoodColorType.SOLID,
-                        frame.red,
-                        frame.green,
-                        frame.blue
-                    ),
-                    "PULSE_ON(RGB=${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
-                )
-            }
+        // The persisted lamp preset (colour/brightness) is left untouched so stopping the mood
+        // link restores exactly what the user had set.
+        send(
+            AlphaSpeakCodec.setRunMoodLightRun(
+                frame.brightness,
+                MoodColorType.SOLID,
+                frame.red,
+                frame.green,
+                frame.blue
+            ),
+            "MOOD_RGB(${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
+        )
+    }
 
-            LampFrameKind.PULSE_OFF -> {
-                send(
-                    AlphaSpeakCodec.setRunMoodLightRun(0, MoodColorType.SOLID, 0, 0, 0),
-                    "PULSE_OFF"
-                )
-            }
+    // --- Media control (previous / play-pause / next) ---
 
-            LampFrameKind.SMOOTH -> {
-                _state.value = _state.value.copy(
-                    lampOn = true,
-                    lampPattern = MoodColorType.SOLID,
-                    lampBrightness = frame.brightness,
-                    lampRed = frame.red,
-                    lampGreen = frame.green,
-                    lampBlue = frame.blue
-                )
-                send(
-                    AlphaSpeakCodec.setRunMoodLightRun(
-                        frame.brightness,
-                        MoodColorType.SOLID,
-                        frame.red,
-                        frame.green,
-                        frame.blue
-                    ),
-                    "VIS_RGB(${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
-                )
+    fun mediaPrevious() = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+
+    fun mediaNext() = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+
+    fun mediaTogglePlayPause() {
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        scope.launch {
+            delay(260L)
+            refreshMediaPlaybackState()
+        }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val now = SystemClock.uptimeMillis()
+        try {
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun refreshMediaPlaybackState() {
+        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val playing = try {
+            audio.isMusicActive
+        } catch (_: Throwable) {
+            false
+        }
+        if (_state.value.isMusicPlaying != playing) {
+            _state.value = _state.value.copy(isMusicPlaying = playing)
+        }
+    }
+
+    private fun startMediaPlaybackPolling() {
+        scope.launch {
+            while (isActive) {
+                refreshMediaPlaybackState()
+                delay(MEDIA_POLL_MS)
             }
         }
     }
@@ -1161,5 +1148,10 @@ class StoneManager(private val appContext: Context) {
             }
         }
         runCatching { appContext.startService(intent) }
+    }
+
+    private companion object {
+        /** How often the play/pause button state is refreshed. */
+        const val MEDIA_POLL_MS = 2_500L
     }
 }

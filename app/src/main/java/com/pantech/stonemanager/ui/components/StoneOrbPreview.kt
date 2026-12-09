@@ -51,7 +51,6 @@ fun StoneOrbPreview(
     red: Int,
     green: Int,
     blue: Int,
-    isBeat: Boolean = false,
     size: Dp = 180.dp,
     onTogglePower: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -105,7 +104,7 @@ fun StoneOrbPreview(
     )
 
     val glowAlphaTarget = if (lampOn) {
-        (0.25f + (brightness / 100f) * 0.65f + if (isBeat) 0.10f else 0f).coerceIn(0.15f, 1f)
+        (0.25f + (brightness / 100f) * 0.65f).coerceIn(0.15f, 1f)
     } else {
         0.04f
     }
@@ -113,11 +112,6 @@ fun StoneOrbPreview(
         targetValue = glowAlphaTarget,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
         label = "glow_alpha"
-    )
-    val beatScale by animateFloatAsState(
-        targetValue = if (lampOn && isBeat) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
-        label = "beat_scale"
     )
 
     Box(
@@ -139,7 +133,7 @@ fun StoneOrbPreview(
             val h = this.size.height
             val cx = w / 2f
             val cy = h / 2f
-            val baseRadius = (minOf(w, h) * 0.34f) * beatScale
+            val baseRadius = minOf(w, h) * 0.34f
 
             // Soft outer ambient halo
             if (lampOn) {
