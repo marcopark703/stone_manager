@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">STONE Manager</string>
+    <string name="channel_connection_name">스톤 연결 및 비주얼라이저</string>
+    <string name="channel_connection_desc">SKY STONE(SL-100) 블루투스 제어 및 음악 연동 상태 알림</string>
+    <string name="channel_alarm_name">스톤 기상 알람</string>
+    <string name="channel_alarm_desc">설정한 시각에 스톤 무드등과 함께 울리는 알람</string>
+</resources>
