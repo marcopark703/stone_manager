@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.bluetooth.DiscoveredStoneDevice
+import com.pantech.stonemanager.data.AudioOutputMode
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.permissions.StonePermissions
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
@@ -70,7 +71,9 @@ fun DeviceConnectionSheet(
     onRefreshDevices: () -> Unit,
     onToggleScan: () -> Unit,
     onConnect: (String) -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    onUpdateAudioOutputMode: (AudioOutputMode) -> Unit,
+    onRetryA2dp: () -> Unit
 ) {
     val palette = LocalStonePalette.current
     val context = LocalContext.current
@@ -224,6 +227,96 @@ fun DeviceConnectionSheet(
                 }
             }
 
+            // Audio output routing: STONE speaker (A2DP) vs lamp-only
+            SectionHeader(
+                title = "오디오 출력",
+                subtitle = "제어 링크(GAIA)와 별개로, 폰 소리를 어디로 낼지 정합니다"
+            )
+
+            GlassCard(contentPadding = 14.dp) {
+                AudioModeRow(
+                    mode = AudioOutputMode.STONE_A2DP,
+                    selected = state.audioOutputMode == AudioOutputMode.STONE_A2DP,
+                    title = "스톤 오디오 함께 연결",
+                    description = "연결 시 스톤 스피커(A2DP)도 함께 붙여 음악이 스톤으로 나갑니다. Android가 막으면 아래에서 블루투스 설정으로 안내합니다.",
+                    onClick = { onUpdateAudioOutputMode(AudioOutputMode.STONE_A2DP) }
+                )
+                HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 10.dp))
+                AudioModeRow(
+                    mode = AudioOutputMode.LAMP_ONLY,
+                    selected = state.audioOutputMode == AudioOutputMode.LAMP_ONLY,
+                    title = "무드등·충전 전용 (다른 스피커 재생)",
+                    description = "A2DP를 강제하지 않습니다. 폰이나 다른 블루투스 스피커로 음악을 재생하면서 스톤은 비주얼라이저 무드등과 충전만 담당합니다.",
+                    onClick = { onUpdateAudioOutputMode(AudioOutputMode.LAMP_ONLY) }
+                )
+
+                HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            state.audioOutputMode == AudioOutputMode.LAMP_ONLY -> Icons.Rounded.Settings
+                            state.isA2dpConnected -> Icons.Rounded.CheckCircle
+                            else -> Icons.Rounded.GraphicEq
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            state.audioOutputMode == AudioOutputMode.LAMP_ONLY -> palette.textTertiary
+                            state.isA2dpConnected -> palette.accentGreen
+                            else -> palette.accentAmber
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = buildString {
+                            when {
+                                state.audioOutputMode == AudioOutputMode.LAMP_ONLY ->
+                                    append("무드등·충전 전용 모드 — 음악은 다른 기기로 재생합니다")
+                                state.isA2dpConnected -> append("A2DP 오디오 연결됨 (스톤 스피커)")
+                                state.isA2dpConnecting -> append("A2DP 연결 시도 중…")
+                                else -> append("A2DP 오디오 미연결")
+                            }
+                            state.a2dpMessage?.takeIf { state.audioOutputMode == AudioOutputMode.STONE_A2DP }?.let {
+                                append("\n")
+                                append(it)
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (state.audioOutputMode == AudioOutputMode.STONE_A2DP && !state.isA2dpConnected) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onRetryA2dp, shape = RoundedCornerShape(12.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("다시 시도", color = palette.textPrimary)
+                        }
+                        Button(
+                            onClick = { StonePermissions.openBluetoothSettings(context) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentBlue,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("블루투스 설정")
+                        }
+                    }
+                }
+            }
+
             // Permissions checklist
             SectionHeader(
                 title = "런타임 권한 상태",
@@ -280,6 +373,48 @@ fun DeviceConnectionSheet(
                     onSettings = { StonePermissions.openNfcSettings(context) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AudioModeRow(
+    mode: AudioOutputMode,
+    selected: Boolean,
+    title: String,
+    description: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalStonePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.Bluetooth,
+            contentDescription = null,
+            tint = if (selected) palette.accentGreen else palette.textTertiary,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = palette.textPrimary
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary
+            )
         }
     }
 }

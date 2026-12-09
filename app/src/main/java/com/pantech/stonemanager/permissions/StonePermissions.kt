@@ -104,4 +104,14 @@ object StonePermissions {
             openAppSettings(context)
         }
     }
+
+    /** System Bluetooth screen, where the user can complete an A2DP link Android blocked for apps. */
+    fun openBluetoothSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            openAppSettings(context)
+        }
+    }
 }

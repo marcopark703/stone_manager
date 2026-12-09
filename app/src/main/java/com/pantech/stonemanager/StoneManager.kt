@@ -12,6 +12,7 @@ import com.pantech.stonemanager.bluetooth.DiscoveredStoneDevice
 import com.pantech.stonemanager.bluetooth.PacketLogEntry
 import com.pantech.stonemanager.bluetooth.StoneBluetoothClient
 import com.pantech.stonemanager.bluetooth.TransportChannel
+import com.pantech.stonemanager.data.AudioOutputMode
 import com.pantech.stonemanager.data.StonePersistedSettings
 import com.pantech.stonemanager.data.StonePreferences
 import com.pantech.stonemanager.data.ThemePreference
@@ -26,7 +27,10 @@ import com.pantech.stonemanager.protocol.StonePowerState
 import com.pantech.stonemanager.protocol.StoneProtocolEvent
 import com.pantech.stonemanager.protocol.WelcomeLightType
 import com.pantech.stonemanager.service.StoneService
+import com.pantech.stonemanager.visualizer.LampFrame
+import com.pantech.stonemanager.visualizer.LampFrameKind
 import com.pantech.stonemanager.visualizer.StoneAudioVisualizer
+import com.pantech.stonemanager.visualizer.VisualizerMode
 import com.pantech.stonemanager.visualizer.VisualizerTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +83,9 @@ data class StoneUiState(
     val isScanning: Boolean = false,
     val errorMessage: String? = null,
     val isA2dpConnected: Boolean = false,
+    val isA2dpConnecting: Boolean = false,
+    val a2dpMessage: String? = null,
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.STONE_A2DP,
 
     // Hardware telemetry
     val deviceName: String = "SKY STONE (SL-100)",
@@ -104,6 +111,7 @@ data class StoneUiState(
     val visualizerThrottleMs: Int = 150,
     val visualizerLatencyOffsetMs: Int = 140,
     val visualizerSensitivity: Float = 1.2f,
+    val visualizerMode: VisualizerMode = VisualizerMode.BEAT_PULSE,
 
     // Alarm & Sleep
     val alarmEnabled: Boolean = false,
@@ -140,8 +148,8 @@ class StoneManager(private val appContext: Context) {
     val preferences = StonePreferences(appContext)
     val bluetooth = StoneBluetoothClient(appContext)
 
-    private val visualizer = StoneAudioVisualizer { brightness, r, g, b ->
-        sendVisualizerLampFrame(brightness, r, g, b)
+    private val visualizer = StoneAudioVisualizer { frame ->
+        sendVisualizerLampFrame(frame)
     }
 
     private val _state = MutableStateFlow(
@@ -177,6 +185,7 @@ class StoneManager(private val appContext: Context) {
         visualizer.throttleMs = prefs.visualizerThrottleMs
         visualizer.latencyOffsetMs = prefs.visualizerLatencyOffsetMs
         visualizer.sensitivity = prefs.visualizerSensitivity
+        visualizer.setMode(prefs.visualizerMode)
 
         _state.value = _state.value.copy(
             lastDeviceMac = prefs.lastDeviceMac,
@@ -191,6 +200,8 @@ class StoneManager(private val appContext: Context) {
             visualizerThrottleMs = prefs.visualizerThrottleMs,
             visualizerLatencyOffsetMs = prefs.visualizerLatencyOffsetMs,
             visualizerSensitivity = prefs.visualizerSensitivity,
+            visualizerMode = prefs.visualizerMode,
+            audioOutputMode = prefs.audioOutputMode,
             alarmEnabled = prefs.alarmEnabled,
             alarmHour = prefs.alarmHour,
             alarmMinute = prefs.alarmMinute,
@@ -205,6 +216,11 @@ class StoneManager(private val appContext: Context) {
             nfcWelcomeSoundEnabled = prefs.nfcWelcomeSoundEnabled,
             themePreference = prefs.themePreference
         )
+
+        // Pulse mode flashes the user's own mood lamp colour/brightness.
+        val lamp = _state.value
+        visualizer.setPulseColor(lamp.lampRed, lamp.lampGreen, lamp.lampBlue)
+        visualizer.setPulseBrightness(lamp.lampBrightness)
     }
 
     private fun observeBluetooth() {
@@ -260,6 +276,16 @@ class StoneManager(private val appContext: Context) {
         scope.launch {
             bluetooth.packetLogs.collect { logs ->
                 _state.value = _state.value.copy(packetLogs = logs)
+            }
+        }
+        scope.launch {
+            bluetooth.a2dpConnected.collect { connected ->
+                _state.value = _state.value.copy(isA2dpConnected = connected)
+            }
+        }
+        scope.launch {
+            bluetooth.a2dpMessage.collect { msg ->
+                _state.value = _state.value.copy(a2dpMessage = msg)
             }
         }
         scope.launch {
@@ -326,6 +352,11 @@ class StoneManager(private val appContext: Context) {
                 triggerWelcomeEffect(welcome, playSound = _state.value.nfcWelcomeSoundEnabled)
             }
             startTelemetryPolling()
+            // Bring the speaker profile up next to the control link when the user wants STONE audio.
+            if (_state.value.audioOutputMode == AudioOutputMode.STONE_A2DP && !bluetooth.isA2dpAudioConnected()) {
+                delay(400)
+                attemptA2dpConnect()
+            }
         }
     }
 
@@ -568,6 +599,7 @@ class StoneManager(private val appContext: Context) {
         val clamped = brightness.coerceIn(1, 100)
         val cur = _state.value
         _state.value = cur.copy(lampBrightness = clamped)
+        visualizer.setPulseBrightness(clamped)
         if (!commitToDevice) return
         scope.launch {
             preferences.saveLampState(
@@ -612,6 +644,7 @@ class StoneManager(private val appContext: Context) {
             lampPattern = MoodColorType.SOLID,
             lampOn = true
         )
+        visualizer.setPulseColor(cr, cg, cb)
 
         val now = System.currentTimeMillis()
         if (!forceImmediate && now - lastManualColorSendAt < 110L) return
@@ -650,9 +683,17 @@ class StoneManager(private val appContext: Context) {
         val started = visualizer.start()
         if (started) {
             val cur = _state.value
-            if (!cur.lampOn || cur.lampPattern != MoodColorType.SOLID) {
-                _state.value = cur.copy(lampOn = true, lampPattern = MoodColorType.SOLID)
-                scope.launch {
+            _state.value = cur.copy(lampOn = true, lampPattern = MoodColorType.SOLID)
+            visualizer.setPulseColor(cur.lampRed, cur.lampGreen, cur.lampBlue)
+            visualizer.setPulseBrightness(cur.lampBrightness)
+            scope.launch {
+                if (cur.visualizerMode == VisualizerMode.BEAT_PULSE) {
+                    // Arm beat pulse with the lamp dark: it only lights on a kick from here on.
+                    send(
+                        AlphaSpeakCodec.setRunMoodLightRun(0, MoodColorType.SOLID, 0, 0, 0),
+                        "VIS_PULSE_ARM(dark)"
+                    )
+                } else {
                     send(
                         AlphaSpeakCodec.setRunMoodLightRun(
                             cur.lampBrightness,
@@ -671,8 +712,35 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun stopVisualizer() {
+        val wasPulse = _state.value.visualizerMode == VisualizerMode.BEAT_PULSE
         visualizer.stop()
+        val cur = _state.value
+        // Pulse mode leaves the lamp dark on purpose; put the user's own lamp state back.
+        if (wasPulse && cur.connectionStatus == ConnectionStatus.CONNECTED) {
+            scope.launch {
+                if (cur.lampOn) {
+                    send(
+                        AlphaSpeakCodec.setRunMoodLightRun(
+                            cur.lampBrightness,
+                            MoodColorType.SOLID,
+                            cur.lampRed,
+                            cur.lampGreen,
+                            cur.lampBlue
+                        ),
+                        "VIS_RESTORE_LAMP"
+                    )
+                } else {
+                    send(AlphaSpeakCodec.setRunMoodLightStop(), "VIS_RESTORE_OFF")
+                }
+            }
+        }
         updateServiceNotificationState()
+    }
+
+    fun updateVisualizerMode(mode: VisualizerMode) {
+        visualizer.setMode(mode)
+        _state.value = _state.value.copy(visualizerMode = mode)
+        scope.launch { preferences.saveVisualizerMode(mode) }
     }
 
     fun updateVisualizerConfig(throttleMs: Int, latencyOffsetMs: Int, sensitivity: Float) {
@@ -690,20 +758,100 @@ class StoneManager(private val appContext: Context) {
         scope.launch { preferences.saveVisualizerConfig(t, l, s) }
     }
 
-    private suspend fun sendVisualizerLampFrame(brightness: Int, r: Int, g: Int, b: Int) {
+    private suspend fun sendVisualizerLampFrame(frame: LampFrame) {
         if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.value = _state.value.copy(
-            lampOn = true,
-            lampPattern = MoodColorType.SOLID,
-            lampBrightness = brightness,
-            lampRed = r,
-            lampGreen = g,
-            lampBlue = b
-        )
-        send(
-            AlphaSpeakCodec.setRunMoodLightRun(brightness, MoodColorType.SOLID, r, g, b),
-            "VIS_RGB($r,$g,$b B=$brightness)"
-        )
+        when (frame.kind) {
+            LampFrameKind.PULSE_ON -> {
+                // Do not touch the persisted lamp brightness: the pulse is momentary.
+                send(
+                    AlphaSpeakCodec.setRunMoodLightRun(
+                        frame.brightness,
+                        MoodColorType.SOLID,
+                        frame.red,
+                        frame.green,
+                        frame.blue
+                    ),
+                    "PULSE_ON(RGB=${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
+                )
+            }
+
+            LampFrameKind.PULSE_OFF -> {
+                send(
+                    AlphaSpeakCodec.setRunMoodLightRun(0, MoodColorType.SOLID, 0, 0, 0),
+                    "PULSE_OFF"
+                )
+            }
+
+            LampFrameKind.SMOOTH -> {
+                _state.value = _state.value.copy(
+                    lampOn = true,
+                    lampPattern = MoodColorType.SOLID,
+                    lampBrightness = frame.brightness,
+                    lampRed = frame.red,
+                    lampGreen = frame.green,
+                    lampBlue = frame.blue
+                )
+                send(
+                    AlphaSpeakCodec.setRunMoodLightRun(
+                        frame.brightness,
+                        MoodColorType.SOLID,
+                        frame.red,
+                        frame.green,
+                        frame.blue
+                    ),
+                    "VIS_RGB(${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
+                )
+            }
+        }
+    }
+
+    // --- Audio output (A2DP speaker vs lamp only) ---
+
+    fun setAudioOutputMode(mode: AudioOutputMode) {
+        _state.value = _state.value.copy(audioOutputMode = mode)
+        scope.launch { preferences.saveAudioOutputMode(mode) }
+        if (mode == AudioOutputMode.STONE_A2DP) {
+            attemptA2dpConnect()
+        } else {
+            _state.value = _state.value.copy(a2dpMessage = null, isA2dpConnecting = false)
+        }
+    }
+
+    /** Re-runs the A2DP connect attempt, e.g. after the user linked it in Bluetooth settings. */
+    fun retryA2dpConnection() {
+        if (_state.value.audioOutputMode != AudioOutputMode.STONE_A2DP) {
+            _state.value = _state.value.copy(audioOutputMode = AudioOutputMode.STONE_A2DP)
+            scope.launch { preferences.saveAudioOutputMode(AudioOutputMode.STONE_A2DP) }
+        }
+        attemptA2dpConnect()
+    }
+
+    private fun attemptA2dpConnect() {
+        val cur = _state.value
+        val address = cur.connectedDevice?.address
+            ?: cur.lastDeviceMac.takeIf { it.isNotBlank() }
+        if (cur.connectionStatus != ConnectionStatus.CONNECTED || address == null) {
+            _state.value = cur.copy(
+                a2dpMessage = "스톤이 GAIA로 연결된 뒤에 오디오를 연결할 수 있습니다."
+            )
+            return
+        }
+        if (bluetooth.isA2dpAudioConnected()) {
+            bluetooth.refreshA2dpState()
+            _state.value = cur.copy(isA2dpConnected = true, isA2dpConnecting = false, a2dpMessage = null)
+            return
+        }
+
+        _state.value = cur.copy(isA2dpConnecting = true, a2dpMessage = "스톤 오디오(A2DP) 연결 시도 중…")
+        scope.launch {
+            val attempt = bluetooth.requestA2dpConnection(address)
+            val connected = attempt.connected || bluetooth.isA2dpAudioConnected()
+            _state.value = _state.value.copy(
+                isA2dpConnecting = false,
+                isA2dpConnected = connected,
+                a2dpMessage = if (connected) null else attempt.message
+            )
+        }
     }
 
     // --- Alarm & Sleep Timer ---

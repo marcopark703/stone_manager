@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pantech.stonemanager.protocol.MoodColorType
 import com.pantech.stonemanager.protocol.WelcomeLightType
+import com.pantech.stonemanager.visualizer.VisualizerMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -18,6 +19,20 @@ private val Context.stoneDataStore: DataStore<Preferences> by preferencesDataSto
 
 enum class ThemePreference {
     SYSTEM, DARK, LIGHT
+}
+
+/** How the phone sends music while the STONE is connected over GAIA. */
+enum class AudioOutputMode(val labelKo: String) {
+    /** Try to also connect the STONE A2DP (speaker) profile when the GAIA link is up. */
+    STONE_A2DP("스톤 오디오 함께 연결"),
+
+    /** Never force A2DP: the STONE only runs the visualizer lamp and charges. */
+    LAMP_ONLY("무드등·충전 전용");
+
+    companion object {
+        fun fromKey(key: String?): AudioOutputMode =
+            entries.firstOrNull { it.name == key } ?: STONE_A2DP
+    }
 }
 
 data class StonePersistedSettings(
@@ -33,6 +48,8 @@ data class StonePersistedSettings(
     val visualizerThrottleMs: Int = 150,
     val visualizerLatencyOffsetMs: Int = 140,
     val visualizerSensitivity: Float = 1.2f,
+    val visualizerMode: VisualizerMode = VisualizerMode.BEAT_PULSE,
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.STONE_A2DP,
     val alarmEnabled: Boolean = false,
     val alarmHour: Int = 7,
     val alarmMinute: Int = 30,
@@ -62,6 +79,8 @@ class StonePreferences(private val context: Context) {
         val VIS_THROTTLE_MS = intPreferencesKey("vis_throttle_ms")
         val VIS_LATENCY_MS = intPreferencesKey("vis_latency_ms")
         val VIS_SENSITIVITY = floatPreferencesKey("vis_sensitivity")
+        val VIS_MODE = stringPreferencesKey("vis_mode")
+        val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val ALARM_ENABLED = booleanPreferencesKey("alarm_enabled")
         val ALARM_HOUR = intPreferencesKey("alarm_hour")
         val ALARM_MINUTE = intPreferencesKey("alarm_minute")
@@ -91,6 +110,8 @@ class StonePreferences(private val context: Context) {
             visualizerThrottleMs = (p[Keys.VIS_THROTTLE_MS] ?: 150).coerceIn(120, 200),
             visualizerLatencyOffsetMs = (p[Keys.VIS_LATENCY_MS] ?: 140).coerceIn(-250, 250),
             visualizerSensitivity = (p[Keys.VIS_SENSITIVITY] ?: 1.2f).coerceIn(0.5f, 2.5f),
+            visualizerMode = VisualizerMode.fromKey(p[Keys.VIS_MODE]),
+            audioOutputMode = AudioOutputMode.fromKey(p[Keys.AUDIO_OUTPUT_MODE]),
             alarmEnabled = p[Keys.ALARM_ENABLED] ?: false,
             alarmHour = p[Keys.ALARM_HOUR] ?: 7,
             alarmMinute = p[Keys.ALARM_MINUTE] ?: 30,
@@ -145,6 +166,14 @@ class StonePreferences(private val context: Context) {
             it[Keys.VIS_LATENCY_MS] = latencyOffsetMs.coerceIn(-250, 250)
             it[Keys.VIS_SENSITIVITY] = sensitivity.coerceIn(0.5f, 2.5f)
         }
+    }
+
+    suspend fun saveVisualizerMode(mode: VisualizerMode) {
+        context.stoneDataStore.edit { it[Keys.VIS_MODE] = mode.name }
+    }
+
+    suspend fun saveAudioOutputMode(mode: AudioOutputMode) {
+        context.stoneDataStore.edit { it[Keys.AUDIO_OUTPUT_MODE] = mode.name }
     }
 
     suspend fun saveAlarmConfig(

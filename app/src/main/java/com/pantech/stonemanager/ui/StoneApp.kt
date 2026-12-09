@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.pantech.stonemanager.StoneManager
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
+import com.pantech.stonemanager.data.AudioOutputMode
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.protocol.StonePowerState
 import com.pantech.stonemanager.ui.components.DeviceConnectionSheet
@@ -209,7 +210,9 @@ fun StoneApp(
                     onConnect = { address ->
                         manager.connect(address)
                     },
-                    onDisconnect = { manager.disconnect() }
+                    onDisconnect = { manager.disconnect() },
+                    onUpdateAudioOutputMode = { mode -> manager.setAudioOutputMode(mode) },
+                    onRetryA2dp = { manager.retryA2dpConnection() }
                 )
             }
         }
@@ -622,9 +625,19 @@ private fun TwoPaneContent(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (state.isA2dpConnected) "A2DP 오디오 연결됨" else "A2DP 오디오 대기",
+                            text = when {
+                                state.audioOutputMode == AudioOutputMode.LAMP_ONLY ->
+                                    "무드등·충전 전용 (음악은 다른 기기)"
+                                state.isA2dpConnected -> "A2DP 오디오 연결됨"
+                                state.isA2dpConnecting -> "A2DP 연결 중…"
+                                else -> "A2DP 오디오 대기"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (state.isA2dpConnected) palette.accentGreen else palette.textTertiary
+                            color = when {
+                                state.audioOutputMode == AudioOutputMode.LAMP_ONLY -> palette.textSecondary
+                                state.isA2dpConnected -> palette.accentGreen
+                                else -> palette.textTertiary
+                            }
                         )
                         Text(
                             text = "휠 카운트 ${state.wheelCount}",
@@ -750,7 +763,8 @@ private fun ActiveTabBody(
                 },
                 onUpdateConfig = { throttle, latency, sensitivity ->
                     manager.updateVisualizerConfig(throttle, latency, sensitivity)
-                }
+                },
+                onSelectMode = { mode -> manager.updateVisualizerMode(mode) }
             )
 
             StoneTab.SCHEDULE -> ScheduleSection(

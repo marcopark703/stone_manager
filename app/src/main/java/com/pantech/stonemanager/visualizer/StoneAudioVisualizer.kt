@@ -15,12 +15,55 @@ import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+/** How the visualizer drives the lamp. */
+enum class VisualizerMode(val labelKo: String, val descriptionKo: String) {
+    /** Lamp stays dark and flashes once per kick/bass beat (2 packets per beat). Default. */
+    BEAT_PULSE(
+        "베이스 비트 펄스",
+        "평소에는 꺼져 있고 저음 쿵쿵에 맞춰 짧게 점등됩니다. 패킷이 적어 BT 부하·딜레이가 가장 적습니다."
+    ),
+
+    /** Continuous smoothed HSV/RGB interpolation; lamp breathes and drifts with the music. */
+    SMOOTH(
+        "부드러운 흐름",
+        "색과 밝기를 120~200ms 간격으로 계속 보간해 천천히 흐릅니다. 패킷이 많아 끊김이 생길 수 있습니다."
+    );
+
+    companion object {
+        fun fromKey(key: String?): VisualizerMode =
+            entries.firstOrNull { it.name == key } ?: BEAT_PULSE
+    }
+}
+
+/** What kind of lamp frame is being dispatched, so the manager can treat pulse off-frames specially. */
+enum class LampFrameKind {
+    /** Continuous interpolated frame (SMOOTH mode). */
+    SMOOTH,
+
+    /** One pulse: lamp on with the pulse color. */
+    PULSE_ON,
+
+    /** One pulse end: lamp fully dark. */
+    PULSE_OFF
+}
+
+data class LampFrame(
+    val brightness: Int,
+    val red: Int,
+    val green: Int,
+    val blue: Int,
+    val kind: LampFrameKind
+)
+
 data class VisualizerTelemetry(
     val isRunning: Boolean = false,
+    val mode: VisualizerMode = VisualizerMode.BEAT_PULSE,
     val bassEnergy: Float = 0f,
     val midEnergy: Float = 0f,
     val highEnergy: Float = 0f,
     val isBeat: Boolean = false,
+    val isLit: Boolean = false,
+    val estimatedBpm: Int = 0,
     val currentRed: Int = 255,
     val currentGreen: Int = 180,
     val currentBlue: Int = 110,
@@ -31,20 +74,29 @@ data class VisualizerTelemetry(
 
 private data class DelayedFrame(
     val emitAtMs: Long,
+    val brightness: Int,
     val r: Int,
     val g: Int,
     val b: Int,
-    val brightness: Int
+    val kind: LampFrameKind
 )
 
 /**
  * Captures internal device audio output mix via `Visualizer(audioSessionId = 0)`
- * (YouTube Music, Spotify, etc., without microphone input), extracts low-bass beat energy,
- * applies smooth HSV/RGB color interpolation, enforces 120-200ms BT SPP throttling,
- * and compensates for Bluetooth A2DP latency via a timestamped delay buffer.
+ * (YouTube Music, Spotify, etc., without microphone input) and drives the STONE lamp.
+ *
+ * Two modes:
+ *  - [VisualizerMode.BEAT_PULSE] (default): the lamp stays dark and one ON + one OFF packet pair is
+ *    sent per detected kick/bass peak (20~250 Hz), with a 240ms cooldown and a 95ms on-time.
+ *    Nothing is sent while no beat is detected, which keeps the BT 4.2 SPP link free.
+ *  - [VisualizerMode.SMOOTH]: the previous behaviour, continuous smoothed HSV/RGB interpolation
+ *    throttled to 120~200ms.
+ *
+ * Both modes compensate the Bluetooth A2DP latency with a timestamped delay buffer
+ * ([latencyOffsetMs]) so the flash lands on the beat the listener hears.
  */
 class StoneAudioVisualizer(
-    private val onDispatchLampFrame: suspend (brightness: Int, r: Int, g: Int, b: Int) -> Unit
+    private val onDispatchLampFrame: suspend (LampFrame) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -55,14 +107,25 @@ class StoneAudioVisualizer(
     @Volatile var latencyOffsetMs: Int = 140
     @Volatile var sensitivity: Float = 1.2f
 
+    /** Current driving mode. Change through [setMode] so the pending queue is cleared. */
+    @Volatile var mode: VisualizerMode = VisualizerMode.BEAT_PULSE
+        private set
+
+    // Pulse ON colour/brightness: follows the user's mood lamp colour and brightness.
+    @Volatile private var pulseRed: Int = 255
+    @Volatile private var pulseGreen: Int = 180
+    @Volatile private var pulseBlue: Int = 110
+    @Volatile private var pulseBrightness: Int = 80
+
+    private val beatDetector = BeatPulseDetector()
+
     private val _telemetry = MutableStateFlow(VisualizerTelemetry())
     val telemetry: StateFlow<VisualizerTelemetry> = _telemetry.asStateFlow()
 
     private val frameQueue = ArrayDeque<DelayedFrame>()
     private val queueLock = Any()
 
-    // Exponentially smoothed signal state
-    private var avgBass = 0.08f
+    // Exponentially smoothed signal state (display meters + SMOOTH mode)
     private var smoothBass = 0f
     private var smoothMid = 0f
     private var smoothHigh = 0f
@@ -75,6 +138,36 @@ class StoneAudioVisualizer(
     private var lastPacketSentAtMs = 0L
     private var sentCountWindowStartMs = 0L
     private var sentCountInWindow = 0
+
+    private var lastPulseAtMs = 0L
+    private val recentPulseTimes = ArrayDeque<Long>()
+    private var smoothAverageBass = 0.08f
+
+    fun setMode(newMode: VisualizerMode) {
+        if (mode == newMode) return
+        mode = newMode
+        synchronized(queueLock) { frameQueue.clear() }
+        beatDetector.reset()
+        smoothBass = 0f
+        smoothMid = 0f
+        smoothHigh = 0f
+        smoothAverageBass = 0.08f
+        lastPulseAtMs = 0L
+        recentPulseTimes.clear()
+        _telemetry.value = _telemetry.value.copy(mode = newMode, isBeat = false, isLit = false)
+    }
+
+    /** Pulse ON colour: falls back to the user's mood lamp colour. */
+    fun setPulseColor(r: Int, g: Int, b: Int) {
+        pulseRed = r.coerceIn(0, 255)
+        pulseGreen = g.coerceIn(0, 255)
+        pulseBlue = b.coerceIn(0, 255)
+    }
+
+    fun setPulseBrightness(brightness: Int) {
+        // Keep the flash visible even when the user keeps the mood lamp dim.
+        pulseBrightness = brightness.coerceIn(PULSE_MIN_BRIGHTNESS, 100)
+    }
 
     fun start(): Boolean {
         stop()
@@ -112,13 +205,25 @@ class StoneAudioVisualizer(
             lastPacketSentAtMs = 0L
             sentCountWindowStartMs = System.currentTimeMillis()
             sentCountInWindow = 0
+            beatDetector.reset()
+            smoothAverageBass = 0.08f
+            lastPulseAtMs = 0L
+            recentPulseTimes.clear()
+            _telemetry.value = _telemetry.value.copy(
+                isRunning = true,
+                mode = mode,
+                error = null,
+                isBeat = false,
+                isLit = false
+            )
             startDispatchLoop()
-            _telemetry.value = _telemetry.value.copy(isRunning = true, error = null)
             true
         } catch (t: Throwable) {
+            val reason = t.message?.takeIf { it.isNotBlank() } ?: "권한 또는 세션 제한"
             _telemetry.value = VisualizerTelemetry(
                 isRunning = false,
-                error = "오디오 비주얼라이저 시작 실패: ${t.message ?: "권한 또는 세션 제한"}"
+                mode = mode,
+                error = "오디오 비주얼라이저 시작 실패: $reason"
             )
             false
         }
@@ -136,27 +241,57 @@ class StoneAudioVisualizer(
         } catch (_: Throwable) {
         }
         visualizer = null
-        _telemetry.value = _telemetry.value.copy(isRunning = false, packetsPerSecond = 0f)
+        beatDetector.reset()
+        lastPulseAtMs = 0L
+        recentPulseTimes.clear()
+        _telemetry.value = _telemetry.value.copy(
+            isRunning = false,
+            packetsPerSecond = 0f,
+            isBeat = false,
+            isLit = false
+        )
     }
 
     private fun startDispatchLoop() {
         dispatchLoopJob = scope.launch {
             while (isActive) {
+                val pulseMode = mode == VisualizerMode.BEAT_PULSE
                 val now = System.currentTimeMillis()
-                val minInterval = throttleMs.coerceIn(120, 200).toLong()
-                var candidate: DelayedFrame? = null
+                // PULSE frames are a matched ON/OFF pair: honour their schedule instead of the
+                // SMOOTH throttle, only bounding the gap so two packets never collide.
+                val minInterval = if (pulseMode) {
+                    PULSE_PACKET_GAP_MS
+                } else {
+                    throttleMs.coerceIn(120, 200).toLong()
+                }
 
+                var frame: DelayedFrame? = null
                 synchronized(queueLock) {
-                    // Drain any expired frames; keep the most recent due frame to drop stale backlog
-                    while (frameQueue.isNotEmpty() && frameQueue.first().emitAtMs <= now) {
-                        candidate = frameQueue.removeFirst()
+                    if (pulseMode) {
+                        val head = frameQueue.firstOrNull()
+                        if (head != null && head.emitAtMs <= now && now - lastPacketSentAtMs >= minInterval) {
+                            frame = frameQueue.removeFirst()
+                        }
+                    } else {
+                        // Drain expired frames; keep only the most recent one to drop stale backlog.
+                        while (frameQueue.isNotEmpty() && frameQueue.first().emitAtMs <= now) {
+                            frame = frameQueue.removeFirst()
+                        }
                     }
                 }
 
-                val frame = candidate
-                if (frame != null && now - lastPacketSentAtMs >= minInterval) {
+                val outgoing = frame
+                if (outgoing != null && now - lastPacketSentAtMs >= minInterval) {
                     lastPacketSentAtMs = now
-                    onDispatchLampFrame(frame.brightness, frame.r, frame.g, frame.b)
+                    onDispatchLampFrame(
+                        LampFrame(
+                            brightness = outgoing.brightness,
+                            red = outgoing.r,
+                            green = outgoing.g,
+                            blue = outgoing.b,
+                            kind = outgoing.kind
+                        )
+                    )
                     sentCountInWindow++
                 }
 
@@ -168,7 +303,7 @@ class StoneAudioVisualizer(
                     _telemetry.value = _telemetry.value.copy(packetsPerSecond = pps)
                 }
 
-                delay(20L)
+                delay(if (pulseMode) 8L else 20L)
             }
         }
     }
@@ -193,15 +328,16 @@ class StoneAudioVisualizer(
             val mag = hypot(re, im) / 128f
             val freq = k * binHz
             when {
-                freq <= 180f -> {
+                // Bass / kick band used for the beat pulse (matches the UI label 20~250 Hz)
+                freq <= BASS_BAND_HZ -> {
                     bassSum += mag
                     bassBins++
                 }
-                freq <= 1800f -> {
+                freq <= MID_BAND_HZ -> {
                     midSum += mag
                     midBins++
                 }
-                freq <= 8000f -> {
+                freq <= HIGH_BAND_HZ -> {
                     highSum += mag
                     highBins++
                 }
@@ -216,8 +352,46 @@ class StoneAudioVisualizer(
         smoothMid = smoothMid * 0.65f + rawMid.coerceAtMost(1f) * 0.35f
         smoothHigh = smoothHigh * 0.65f + rawHigh.coerceAtMost(1f) * 0.35f
 
-        avgBass = avgBass * 0.94f + rawBass * 0.06f
-        val isBeat = rawBass > (avgBass * 1.42f).coerceAtLeast(0.18f)
+        when (mode) {
+            VisualizerMode.BEAT_PULSE -> processBeatPulse(rawBass)
+            VisualizerMode.SMOOTH -> processSmooth(rawBass)
+        }
+    }
+
+    /** Beat mode: dark most of the time, one ON + one OFF packet pair per kick. */
+    private fun processBeatPulse(rawBass: Float) {
+        val now = System.currentTimeMillis()
+        val fired = beatDetector.onBass(rawBass, now)
+        if (fired) {
+            lastPulseAtMs = now
+            recentPulseTimes.addLast(now)
+            while (recentPulseTimes.size > BPM_SAMPLE_COUNT) recentPulseTimes.removeFirst()
+            enqueuePulse(now)
+        }
+
+        val litNow = fired || (now - lastPulseAtMs) in 0 until PULSE_ON_MS
+
+        _telemetry.value = _telemetry.value.copy(
+            isRunning = true,
+            mode = VisualizerMode.BEAT_PULSE,
+            bassEnergy = smoothBass,
+            midEnergy = smoothMid,
+            highEnergy = smoothHigh,
+            isBeat = litNow,
+            isLit = litNow,
+            estimatedBpm = estimateBpm(),
+            currentRed = pulseRed,
+            currentGreen = pulseGreen,
+            currentBlue = pulseBlue,
+            currentBrightness = if (litNow) pulseBrightness else 0
+        )
+    }
+
+    /** SMOOTH mode: continuous colour/brightness interpolation, throttled by the SPP slider. */
+    private fun processSmooth(rawBass: Float) {
+        val now = System.currentTimeMillis()
+        val isBeat = rawBass > (smoothAverageBass * 1.42f).coerceAtLeast(0.18f)
+        smoothAverageBass = smoothAverageBass * 0.94f + rawBass * 0.06f
 
         // Advance hue gently on beats and spectral balance so colors feel organic rather than strobe
         val hueStep = if (isBeat) 22f else 1.8f + smoothHigh * 3.5f
@@ -245,34 +419,96 @@ class StoneAudioVisualizer(
         val b = smoothB.roundToInt().coerceIn(0, 255)
         val bright = smoothBrightness.roundToInt().coerceIn(10, 100)
 
-        val now = System.currentTimeMillis()
         // Positive latencyOffsetMs delays lamp emission so A2DP audio & lamp arrive in sync.
-        val emitDelay = latencyOffsetMs.coerceAtLeast(0).toLong()
+        val emitAt = now + latencyOffsetMs.toLong()
         synchronized(queueLock) {
-            if (frameQueue.size > 48) {
+            while (frameQueue.size > 48) {
                 frameQueue.removeFirst()
             }
             frameQueue.addLast(
                 DelayedFrame(
-                    emitAtMs = now + emitDelay,
+                    emitAtMs = emitAt,
+                    brightness = bright,
                     r = r,
                     g = g,
                     b = b,
-                    brightness = bright
+                    kind = LampFrameKind.SMOOTH
                 )
             )
         }
 
         _telemetry.value = _telemetry.value.copy(
             isRunning = true,
+            mode = VisualizerMode.SMOOTH,
             bassEnergy = smoothBass,
             midEnergy = smoothMid,
             highEnergy = smoothHigh,
             isBeat = isBeat,
+            isLit = true,
             currentRed = r,
             currentGreen = g,
             currentBlue = b,
             currentBrightness = bright
         )
+    }
+
+    /**
+     * Queues the ON frame at the (latency compensated) beat time and the OFF frame one [PULSE_ON_MS]
+     * later, so exactly two packets are sent per kick regardless of audio frame rate.
+     */
+    private fun enqueuePulse(beatAtMs: Long) {
+        val emitAt = beatAtMs + latencyOffsetMs.toLong()
+        synchronized(queueLock) {
+            // A backlog this large means the link is stalling; start clean so the lamp cannot be
+            // left lit by a dropped OFF frame for more than one beat.
+            if (frameQueue.size > MAX_PULSE_QUEUE) {
+                frameQueue.clear()
+            }
+            frameQueue.addLast(
+                DelayedFrame(
+                    emitAtMs = emitAt,
+                    brightness = pulseBrightness,
+                    r = pulseRed,
+                    g = pulseGreen,
+                    b = pulseBlue,
+                    kind = LampFrameKind.PULSE_ON
+                )
+            )
+            frameQueue.addLast(
+                DelayedFrame(
+                    emitAtMs = emitAt + PULSE_ON_MS,
+                    brightness = 0,
+                    r = 0,
+                    g = 0,
+                    b = 0,
+                    kind = LampFrameKind.PULSE_OFF
+                )
+            )
+        }
+    }
+
+    /** Rough tempo of the detected kicks, for the UI readout. */
+    private fun estimateBpm(): Int {
+        if (recentPulseTimes.size < 2) return 0
+        val intervals = recentPulseTimes.zipWithNext { a, b -> (b - a).toFloat() }.sorted()
+        val median = intervals[intervals.size / 2]
+        if (median <= 0f) return 0
+        return (60_000f / median).roundToInt().coerceIn(30, 240)
+    }
+
+    private companion object {
+        const val BASS_BAND_HZ = 250f
+        const val MID_BAND_HZ = 2000f
+        const val HIGH_BAND_HZ = 8000f
+
+        /** How long one pulse stays lit (80~110ms window from the brief). */
+        const val PULSE_ON_MS = 95L
+
+        /** Minimum gap between two lamp packets in pulse mode (ON -> OFF is 95ms). */
+        const val PULSE_PACKET_GAP_MS = 90L
+
+        const val PULSE_MIN_BRIGHTNESS = 35
+        const val MAX_PULSE_QUEUE = 32
+        const val BPM_SAMPLE_COUNT = 6
     }
 }

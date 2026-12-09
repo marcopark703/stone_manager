@@ -1,6 +1,7 @@
 package com.pantech.stonemanager.bluetooth
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -37,6 +38,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.lang.reflect.InvocationTargetException
 import java.util.UUID
 
 enum class ConnectionStatus {
@@ -67,6 +69,17 @@ data class PacketLogEntry(
     val timestampMs: Long,
     val direction: String, // "TX", "RX", "SYS" (연결/진단 안내), "ERR" (연결 시도 실패)
     val summary: String
+)
+
+/**
+ * Outcome of trying to bring up the A2DP (speaker) profile next to the GAIA SPP link.
+ * [manualRequired] means Android refused the programmatic connect (hidden-API/security policy),
+ * so the user has to finish it in the system Bluetooth settings.
+ */
+data class A2dpLinkAttempt(
+    val connected: Boolean,
+    val manualRequired: Boolean = false,
+    val message: String? = null
 )
 
 /**
@@ -130,6 +143,53 @@ class StoneBluetoothClient(private val context: Context) {
     val packetLogs: StateFlow<List<PacketLogEntry>> = _packetLogs.asStateFlow()
 
     private var discoveryReceiverRegistered = false
+    private var a2dpReceiverRegistered = false
+    private var a2dpProxy: BluetoothA2dp? = null
+    private var pendingA2dpAddress: String? = null
+
+    private val _a2dpConnected = MutableStateFlow(false)
+
+    /** Whether any device is currently linked on the A2DP profile (speaker routing). */
+    val a2dpConnected: StateFlow<Boolean> = _a2dpConnected.asStateFlow()
+
+    private val _a2dpMessage = MutableStateFlow<String?>(null)
+
+    /** Guidance text for the UI when Android blocks the automatic A2DP connect. */
+    val a2dpMessage: StateFlow<String?> = _a2dpMessage.asStateFlow()
+
+    private val profileServiceListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
+            if (profile != BluetoothProfile.A2DP) return
+            a2dpProxy = proxy as? BluetoothA2dp
+            refreshA2dpState()
+            val pending = pendingA2dpAddress
+            if (pending != null) {
+                pendingA2dpAddress = null
+                val attempt = requestA2dpConnection(pending)
+                _a2dpMessage.value = attempt.message
+            }
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            if (profile == BluetoothProfile.A2DP) a2dpProxy = null
+        }
+    }
+
+    private val a2dpReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) return
+            refreshA2dpState()
+            when (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    appendLog("SYS", "A2DP 오디오 연결됨 (스톤 스피커)")
+                    _a2dpMessage.value = null
+                }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    appendLog("SYS", "A2DP 오디오 연결 해제됨")
+                }
+            }
+        }
+    }
 
     private val discoveryReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -364,6 +424,130 @@ class StoneBluetoothClient(private val context: Context) {
         }
     }
 
+    /** Re-reads the A2DP profile state into [a2dpConnected]. */
+    fun refreshA2dpState() {
+        _a2dpConnected.value = isA2dpAudioConnected()
+    }
+
+    /**
+     * Tries to connect [address] on the A2DP profile so phone audio really plays through the STONE.
+     *
+     * Uses `BluetoothA2dp.connect(BluetoothDevice)` through reflection: it is not part of the
+     * public SDK, and newer Android versions may refuse it for apps. When that happens the attempt
+     * reports [A2dpLinkAttempt.manualRequired] and the UI points the user to Bluetooth settings.
+     */
+    @SuppressLint("MissingPermission")
+    fun requestA2dpConnection(address: String): A2dpLinkAttempt {
+        val adapter = bluetoothAdapter
+            ?: return A2dpLinkAttempt(false, message = "블루투스가 준비되지 않았습니다")
+        val device = try {
+            adapter.getRemoteDevice(address)
+        } catch (t: Throwable) {
+            return A2dpLinkAttempt(false, message = "기기 조회 실패: ${t.message ?: "알 수 없는 오류"}")
+        }
+
+        if (isA2dpAudioConnected()) {
+            _a2dpConnected.value = true
+            appendLog("SYS", "A2DP 이미 연결됨")
+            return A2dpLinkAttempt(true, message = null)
+        }
+
+        ensureA2dpReceiver()
+        val proxy = a2dpProxy
+        if (proxy == null) {
+            pendingA2dpAddress = address
+            if (adapter.getProfileProxy(context, profileServiceListener, BluetoothProfile.A2DP)) {
+                appendLog("SYS", "A2DP 프로필 준비 중…")
+                return A2dpLinkAttempt(false, message = "오디오 프로필(A2DP) 준비 중…")
+            }
+            return A2dpLinkAttempt(
+                false,
+                manualRequired = true,
+                message = "오디오 프로필을 열 수 없습니다. 블루투스 설정에서 스톤을 연결해 주세요."
+            )
+        }
+
+        return try {
+            val method = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
+            val ret = method.invoke(proxy, device) as? Boolean
+            val connected = isA2dpAudioConnected()
+            _a2dpConnected.value = connected
+            if (connected) {
+                appendLog("SYS", "A2DP 연결 성공 (${device.address})")
+                A2dpLinkAttempt(true, message = null)
+            } else if (ret == false) {
+                appendLog("ERR", "A2DP connect() 거부됨")
+                A2dpLinkAttempt(
+                    false,
+                    manualRequired = true,
+                    message = "시스템이 자동 연결을 거부했습니다. 블루투스 설정에서 SKY STONE을 연결해 주세요."
+                )
+            } else {
+                appendLog("SYS", "A2DP 연결 요청됨 (${device.address})")
+                A2dpLinkAttempt(false, message = "오디오 연결 요청 중… (몇 초 걸릴 수 있습니다)")
+            }
+        } catch (e: NoSuchMethodException) {
+            appendLog("ERR", "A2DP connect(): 이 Android에서 숨김 API 차단")
+            A2dpLinkAttempt(
+                false,
+                manualRequired = true,
+                message = "이 Android 버전은 앱의 자동 오디오 연결을 막습니다. 블루투스 설정에서 SKY STONE을 연결해 주세요."
+            )
+        } catch (e: SecurityException) {
+            appendLog("ERR", "A2DP connect(): 보안 정책 거부")
+            A2dpLinkAttempt(
+                false,
+                manualRequired = true,
+                message = "근처 기기 권한 또는 보안 정책 때문에 자동 연결이 막혔습니다. 블루투스 설정에서 연결해 주세요."
+            )
+        } catch (e: InvocationTargetException) {
+            val cause = e.cause
+            appendLog("ERR", "A2DP connect() 실패: ${cause?.javaClass?.simpleName ?: "unknown"}")
+            A2dpLinkAttempt(
+                false,
+                manualRequired = true,
+                message = "자동 오디오 연결이 실패했습니다. 블루투스 설정에서 SKY STONE을 연결해 주세요."
+            )
+        } catch (t: Throwable) {
+            appendLog("ERR", "A2DP connect() 오류: ${t.javaClass.simpleName}")
+            A2dpLinkAttempt(false, message = "오디오 연결 오류: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun ensureA2dpReceiver() {
+        if (a2dpReceiverRegistered) return
+        val filter = IntentFilter(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(a2dpReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(a2dpReceiver, filter)
+            }
+            a2dpReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseA2dpProfile() {
+        val adapter = bluetoothAdapter
+        val proxy = a2dpProxy
+        if (adapter != null && proxy != null) {
+            try {
+                adapter.closeProfileProxy(BluetoothProfile.A2DP, proxy)
+            } catch (_: Exception) {
+            }
+        }
+        a2dpProxy = null
+        pendingA2dpAddress = null
+        if (a2dpReceiverRegistered) {
+            try {
+                context.unregisterReceiver(a2dpReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            a2dpReceiverRegistered = false
+        }
+    }
+
     suspend fun sendBytes(frame: ByteArray, summary: String = ""): Boolean = withContext(Dispatchers.IO) {
         val out = outputStream ?: return@withContext false
         writeMutex.withLock {
@@ -391,6 +575,7 @@ class StoneBluetoothClient(private val context: Context) {
 
     fun release() {
         stopScan()
+        releaseA2dpProfile()
         if (discoveryReceiverRegistered) {
             try {
                 context.unregisterReceiver(discoveryReceiver)
