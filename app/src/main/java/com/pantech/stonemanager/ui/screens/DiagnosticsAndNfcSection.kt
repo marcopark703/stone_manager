@@ -361,7 +361,12 @@ fun DiagnosticsAndNfcSection(
                         Text(
                             text = "${entry.direction} [${entry.summary}]",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = if (entry.direction == "TX") palette.accentBlue else palette.accentGreen,
+                            color = when (entry.direction) {
+                                "TX" -> palette.accentBlue
+                                "SYS" -> palette.accentAmber
+                                "ERR" -> palette.accentRed
+                                else -> palette.accentGreen
+                            },
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )

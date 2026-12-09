@@ -74,6 +74,7 @@ data class StoneUiState(
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val activeTransport: TransportChannel = TransportChannel.NONE,
     val connectedDevice: DiscoveredStoneDevice? = null,
+    val connectingAddress: String? = null,
     val discoveredDevices: List<DiscoveredStoneDevice> = emptyList(),
     val isScanning: Boolean = false,
     val errorMessage: String? = null,
@@ -234,6 +235,11 @@ class StoneManager(private val appContext: Context) {
                 if (dev != null) {
                     preferences.saveLastDevice(dev.address, dev.name)
                 }
+            }
+        }
+        scope.launch {
+            bluetooth.connectingAddress.collect { address ->
+                _state.value = _state.value.copy(connectingAddress = address)
             }
         }
         scope.launch {

@@ -11,12 +11,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.SystemClock
 import com.pantech.stonemanager.protocol.AlphaSpeakCodec
 import com.pantech.stonemanager.protocol.AlphaSpeakCommand
 import com.pantech.stonemanager.protocol.GaiaConstants
 import com.pantech.stonemanager.protocol.GaiaPacket
 import com.pantech.stonemanager.protocol.GaiaStreamScanner
 import com.pantech.stonemanager.protocol.StoneProtocolEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +50,8 @@ enum class TransportChannel(val label: String) {
     GAIA("GAIA UUID (1107)"),
     SPP_FALLBACK("SPP UUID (1101)"),
     RFCOMM_CH1("RFCOMM Ch.1"),
+    RFCOMM_CH2("RFCOMM Ch.2"),
+    RFCOMM_CH3("RFCOMM Ch.3"),
     NONE("-")
 }
 
@@ -61,8 +65,18 @@ data class DiscoveredStoneDevice(
 
 data class PacketLogEntry(
     val timestampMs: Long,
-    val direction: String, // "TX" or "RX"
+    val direction: String, // "TX", "RX", "SYS" (연결/진단 안내), "ERR" (연결 시도 실패)
     val summary: String
+)
+
+/**
+ * One connection attempt: which transport/channel is tried and how the socket is created.
+ * [label] is written into the packet log so a failed connect shows exactly where it broke.
+ */
+private data class ConnectAttempt(
+    val channel: TransportChannel,
+    val label: String,
+    val factory: () -> BluetoothSocket
 )
 
 /**
@@ -95,6 +109,10 @@ class StoneBluetoothClient(private val context: Context) {
 
     private val _connectedDevice = MutableStateFlow<DiscoveredStoneDevice?>(null)
     val connectedDevice: StateFlow<DiscoveredStoneDevice?> = _connectedDevice.asStateFlow()
+
+    /** MAC address of the device currently being attempted, so the UI can show a spinner on that row. */
+    private val _connectingAddress = MutableStateFlow<String?>(null)
+    val connectingAddress: StateFlow<String?> = _connectingAddress.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
@@ -201,11 +219,13 @@ class StoneBluetoothClient(private val context: Context) {
     fun connect(address: String, onConnected: (() -> Unit)? = null) {
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
+            _connectingAddress.value = null
             _status.value = ConnectionStatus.ERROR
             _errorMessage.value = "블루투스가 꺼져 있습니다."
             return
         }
         if (!BluetoothAdapter.checkBluetoothAddress(address)) {
+            _connectingAddress.value = null
             _status.value = ConnectionStatus.ERROR
             _errorMessage.value = "잘못된 블루투스 MAC 주소입니다: $address"
             return
@@ -215,11 +235,14 @@ class StoneBluetoothClient(private val context: Context) {
         connectJob = scope.launch {
             disconnectInternal(resetStatus = false)
             _status.value = ConnectionStatus.CONNECTING
+            _connectingAddress.value = address
             _errorMessage.value = null
+            appendLog("SYS", "연결 시도 시작 $address")
 
             val device = try {
                 adapter.getRemoteDevice(address)
             } catch (e: Exception) {
+                _connectingAddress.value = null
                 _status.value = ConnectionStatus.ERROR
                 _errorMessage.value = "기기 조회 실패: ${e.message}"
                 return@launch
@@ -231,28 +254,60 @@ class StoneBluetoothClient(private val context: Context) {
             }
 
             val attempts = listOf(
-                TransportChannel.GAIA to { createSocketForUuid(device, GaiaConstants.GAIA_UUID, secure = false) },
-                TransportChannel.GAIA to { createSocketForUuid(device, GaiaConstants.GAIA_UUID, secure = true) },
-                TransportChannel.SPP_FALLBACK to { createSocketForUuid(device, GaiaConstants.SPP_UUID, secure = false) },
-                TransportChannel.SPP_FALLBACK to { createSocketForUuid(device, GaiaConstants.SPP_UUID, secure = true) },
-                TransportChannel.RFCOMM_CH1 to { createReflectionSocket(device, 1) }
+                ConnectAttempt(TransportChannel.GAIA, "GAIA insecure") {
+                    createSocketForUuid(device, GaiaConstants.GAIA_UUID, secure = false)
+                },
+                ConnectAttempt(TransportChannel.GAIA, "GAIA secure") {
+                    createSocketForUuid(device, GaiaConstants.GAIA_UUID, secure = true)
+                },
+                ConnectAttempt(TransportChannel.SPP_FALLBACK, "SPP insecure") {
+                    createSocketForUuid(device, GaiaConstants.SPP_UUID, secure = false)
+                },
+                ConnectAttempt(TransportChannel.SPP_FALLBACK, "SPP secure") {
+                    createSocketForUuid(device, GaiaConstants.SPP_UUID, secure = true)
+                },
+                ConnectAttempt(TransportChannel.RFCOMM_CH1, "RFCOMM ch.1") { createReflectionSocket(device, 1) },
+                ConnectAttempt(TransportChannel.RFCOMM_CH2, "RFCOMM ch.2") { createReflectionSocket(device, 2) },
+                ConnectAttempt(TransportChannel.RFCOMM_CH3, "RFCOMM ch.3") { createReflectionSocket(device, 3) }
             )
 
             var connectedSocket: BluetoothSocket? = null
             var usedChannel = TransportChannel.NONE
-            var lastError: Throwable? = null
+            val failures = mutableListOf<Pair<String, String>>()
+            val startedAt = SystemClock.elapsedRealtime()
 
-            for ((channel, factory) in attempts) {
+            for (attempt in attempts) {
                 if (!isActive) return@launch
+                // Keep the spinner from running forever: skip the rest once the overall budget is spent.
+                if (SystemClock.elapsedRealtime() - startedAt > CONNECT_ATTEMPT_BUDGET_MS) {
+                    failures += attempt.label to "시간 초과로 건너뜀"
+                    appendLog("ERR", "${attempt.label}: 시간 초과로 건너뜀")
+                    continue
+                }
                 var candidate: BluetoothSocket? = null
+                val attemptStartedAt = SystemClock.elapsedRealtime()
                 try {
-                    candidate = factory()
-                    candidate?.connect()
+                    candidate = attempt.factory()
+                    candidate.connect()
                     connectedSocket = candidate
-                    usedChannel = channel
+                    usedChannel = attempt.channel
+                    appendLog(
+                        "SYS",
+                        "${attempt.label}: 연결 성공 (${SystemClock.elapsedRealtime() - attemptStartedAt}ms)"
+                    )
                     break
+                } catch (cancel: CancellationException) {
+                    try {
+                        candidate?.close()
+                    } catch (_: IOException) {
+                    }
+                    throw cancel
                 } catch (t: Throwable) {
-                    lastError = t
+                    val reason = (t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName)
+                        .replace('\n', ' ')
+                    val elapsed = SystemClock.elapsedRealtime() - attemptStartedAt
+                    failures += attempt.label to reason
+                    appendLog("ERR", "${attempt.label}: 실패 (${elapsed}ms, ${reason.take(90)})")
                     try {
                         candidate?.close()
                     } catch (_: IOException) {
@@ -261,9 +316,10 @@ class StoneBluetoothClient(private val context: Context) {
             }
 
             if (connectedSocket == null) {
+                _connectingAddress.value = null
                 _status.value = ConnectionStatus.ERROR
                 _activeTransport.value = TransportChannel.NONE
-                _errorMessage.value = "스톤 연결 실패 (${lastError?.message ?: "응답 없음"})"
+                _errorMessage.value = buildConnectionFailureMessage(failures)
                 return@launch
             }
 
@@ -275,14 +331,27 @@ class StoneBluetoothClient(private val context: Context) {
                 _activeTransport.value = usedChannel
                 _connectedDevice.value = device.toModel()
                 _status.value = ConnectionStatus.CONNECTED
+                _connectingAddress.value = null
                 startReaderLoop()
                 onConnected?.invoke()
             } catch (e: IOException) {
                 disconnectInternal(resetStatus = false)
+                _connectingAddress.value = null
                 _status.value = ConnectionStatus.ERROR
                 _errorMessage.value = "스트림 초기화 실패: ${e.message}"
             }
         }
+    }
+
+    /**
+     * Two-line banner text. Per-channel detail already sits in the packet log, so this keeps only
+     * the counts plus the most telling reasons.
+     */
+    private fun buildConnectionFailureMessage(failures: List<Pair<String, String>>): String {
+        if (failures.isEmpty()) return "스톤 연결 실패 · 시도한 채널에서 응답이 없습니다"
+        val reasons = failures.map { it.second }.distinct()
+        val detail = reasons.take(2).joinToString(" / ").replace('\n', ' ')
+        return "스톤 연결 실패 · ${failures.size}개 채널 시도 실패\n${detail.take(110)}"
     }
 
     @SuppressLint("MissingPermission")
@@ -389,6 +458,7 @@ class StoneBluetoothClient(private val context: Context) {
         }
         _activeTransport.value = TransportChannel.NONE
         _connectedDevice.value = null
+        _connectingAddress.value = null
         if (resetStatus) {
             _status.value = ConnectionStatus.DISCONNECTED
         }
@@ -413,6 +483,11 @@ class StoneBluetoothClient(private val context: Context) {
     private fun createReflectionSocket(device: BluetoothDevice, channel: Int): BluetoothSocket {
         val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
         return method.invoke(device, channel) as BluetoothSocket
+    }
+
+    private companion object {
+        /** Upper bound for one full connect() sweep (GAIA x2, SPP x2, RFCOMM ch.1-3). */
+        const val CONNECT_ATTEMPT_BUDGET_MS = 45_000L
     }
 
     @SuppressLint("MissingPermission")

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Notifications
@@ -173,7 +174,8 @@ fun DeviceConnectionSheet(
                             val isConnected = state.connectionStatus == ConnectionStatus.CONNECTED &&
                                 state.connectedDevice?.address == device.address
                             val isConnecting = state.connectionStatus == ConnectionStatus.CONNECTING &&
-                                state.connectedDevice?.address == device.address
+                                (state.connectingAddress.equals(device.address, ignoreCase = true) ||
+                                    state.connectedDevice?.address.equals(device.address, ignoreCase = true))
                             DeviceRow(
                                 device = device,
                                 isConnected = isConnected,
@@ -186,6 +188,37 @@ fun DeviceConnectionSheet(
                                     modifier = Modifier.padding(vertical = 6.dp)
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (state.connectionStatus == ConnectionStatus.ERROR && state.errorMessage != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accentRed.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = palette.accentRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "시도별 결과는 진단 탭의 패킷 로그에서 확인할 수 있습니다",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
                         }
                     }
                 }
@@ -323,9 +356,10 @@ private fun DeviceRow(
                     append(device.address)
                     if (device.isBonded) append(" · 페어링됨")
                     device.rssi?.let { append(" · ${it} dBm") }
+                    if (isConnecting) append(" · 연결 시도 중...")
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = palette.textSecondary,
+                color = if (isConnecting) palette.accentBlue else palette.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -333,7 +367,7 @@ private fun DeviceRow(
         Text(
             text = when {
                 isConnected -> "연결됨"
-                isConnecting -> "연결 중"
+                isConnecting -> "연결 중…"
                 else -> "연결"
             },
             style = MaterialTheme.typography.labelLarge,
