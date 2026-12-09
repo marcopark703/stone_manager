@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -31,6 +32,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pantech.stonemanager.StoneUiState
+import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.data.AudioOutputMode
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.permissions.StonePermissions
@@ -67,6 +71,7 @@ fun MusicMoodSection(
     permissions: PermissionSnapshot,
     onRequestAudioPermission: () -> Unit,
     onToggleMusicMood: () -> Unit,
+    onToggleAutoMood: (Boolean) -> Unit,
     onMediaPrevious: () -> Unit,
     onMediaPlayPause: () -> Unit,
     onMediaNext: () -> Unit,
@@ -193,6 +198,12 @@ fun MusicMoodSection(
             )
         }
 
+        // Highest-priority automation: the lamp follows the music by itself while charging.
+        AutoMoodCard(
+            state = state,
+            onToggle = onToggleAutoMood
+        )
+
         // Tempo → colour palette preview
         GlassCard {
             SectionHeader(
@@ -287,6 +298,111 @@ fun MusicMoodSection(
             }
             Spacer(modifier = Modifier.height(12.dp))
             AudioOutputStatusLine(state = state)
+        }
+    }
+}
+
+@Composable
+private fun AutoMoodCard(
+    state: StoneUiState,
+    onToggle: (Boolean) -> Unit
+) {
+    val palette = LocalStonePalette.current
+    val connected = state.connectionStatus == ConnectionStatus.CONNECTED
+    val (statusText, statusTint) = when {
+        !state.autoMoodOnWirelessCharge ->
+            "꺼짐 · 시작 버튼으로만 켜집니다" to palette.textTertiary
+        state.isAutoMoodActive ->
+            "자동 실행 중 · 무선충전 + 음악 재생을 감지해 음악 무드를 켰습니다" to palette.accentBlue
+        !connected ->
+            "스톤을 연결하면 무선충전 + 음악 재생 시 자동으로 켜집니다" to palette.textSecondary
+        state.isWirelessCharging && state.isMusicPlaying ->
+            "무선충전 감지됨 · 음악 재생 중 · 자동으로 바로 켭니다" to palette.accentAmber
+        state.isWirelessCharging ->
+            "무선충전 감지됨 · 음악 재생 시 자동 시작" to palette.accentAmber
+        else ->
+            "폰을 스톤 위에 올리고 음악을 틀면 자동 켜짐" to palette.textSecondary
+    }
+
+    GlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (state.isAutoMoodActive) palette.accentBlue.copy(alpha = 0.20f)
+                            else palette.sliderTrack
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = if (state.isAutoMoodActive) palette.accentBlue else palette.textSecondary
+                    )
+                }
+                Column {
+                    Text(
+                        text = "무선충전 + 음악 재생 자동 실행",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "다른 무드등보다 먼저 음악 무드가 켜집니다",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Switch(
+                checked = state.autoMoodOnWirelessCharge,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = palette.accentBlue
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(statusTint)
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusTint
+            )
+        }
+        if (state.autoMoodOnWirelessCharge) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "충전에서 떼거나 음악이 4~5초간 멈추면 원래 조명(켜짐·색·밝기)으로 돌아갑니다. 중지 버튼을 누르면 그 충전·재생 동안은 다시 켜지지 않습니다.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textTertiary
+            )
         }
     }
 }

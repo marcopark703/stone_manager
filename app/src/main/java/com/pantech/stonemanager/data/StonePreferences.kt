@@ -56,6 +56,7 @@ data class StonePersistedSettings(
     val nfcWelcomeEnabled: Boolean = true,
     val nfcWelcomeLight: WelcomeLightType = WelcomeLightType.FIREFLY,
     val nfcWelcomeSoundEnabled: Boolean = true,
+    val autoMoodOnWirelessCharge: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.DARK
 )
 
@@ -83,6 +84,7 @@ class StonePreferences(private val context: Context) {
         val NFC_WELCOME_ENABLED = booleanPreferencesKey("nfc_welcome_enabled")
         val NFC_WELCOME_LIGHT = intPreferencesKey("nfc_welcome_light")
         val NFC_WELCOME_SOUND = booleanPreferencesKey("nfc_welcome_sound")
+        val AUTO_MOOD_WIRELESS = booleanPreferencesKey("auto_mood_wireless_charge")
         val THEME_PREF = stringPreferencesKey("theme_pref")
     }
 
@@ -111,6 +113,7 @@ class StonePreferences(private val context: Context) {
             nfcWelcomeLight = WelcomeLightType.fromWireValue(p[Keys.NFC_WELCOME_LIGHT] ?: 2)
                 ?: WelcomeLightType.FIREFLY,
             nfcWelcomeSoundEnabled = p[Keys.NFC_WELCOME_SOUND] ?: true,
+            autoMoodOnWirelessCharge = p[Keys.AUTO_MOOD_WIRELESS] ?: true,
             themePreference = runCatching {
                 ThemePreference.valueOf(p[Keys.THEME_PREF] ?: ThemePreference.DARK.name)
             }.getOrDefault(ThemePreference.DARK)
@@ -182,6 +185,10 @@ class StonePreferences(private val context: Context) {
             it[Keys.NFC_WELCOME_LIGHT] = light.wireValue
             it[Keys.NFC_WELCOME_SOUND] = soundEnabled
         }
+    }
+
+    suspend fun saveAutoMoodOnWirelessCharge(enabled: Boolean) {
+        context.stoneDataStore.edit { it[Keys.AUTO_MOOD_WIRELESS] = enabled }
     }
 
     suspend fun saveThemePreference(pref: ThemePreference) {

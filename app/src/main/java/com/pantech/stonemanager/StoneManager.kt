@@ -1,12 +1,20 @@
 package com.pantech.stonemanager
 
+import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.pantech.stonemanager.alarm.StoneAlarmScheduler
+import com.pantech.stonemanager.auto.AutoMoodDecision
+import com.pantech.stonemanager.auto.AutoMoodPolicy
+import com.pantech.stonemanager.auto.AutoMoodSignal
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.bluetooth.DiscoveredStoneDevice
 import com.pantech.stonemanager.bluetooth.PacketLogEntry
@@ -108,6 +116,9 @@ data class StoneUiState(
     // Music mood link
     val visualizer: MoodLampTelemetry = MoodLampTelemetry(),
     val isMusicPlaying: Boolean = false,
+    val autoMoodOnWirelessCharge: Boolean = true,
+    val isWirelessCharging: Boolean = false,
+    val isAutoMoodActive: Boolean = false,
 
     // Alarm & Sleep
     val alarmEnabled: Boolean = false,
@@ -161,13 +172,29 @@ class StoneManager(private val appContext: Context) {
     private var alarmFadeJob: Job? = null
     private var pendingWelcomeAfterConnect: WelcomeLightType? = null
     private var lastManualColorSendAt = 0L
-    private var lampOnBeforeMood: Boolean? = null
+    private var lampBeforeMood: LampSnapshot? = null
+
+    private val autoMoodPolicy = AutoMoodPolicy()
+    private var wirelessReceiver: BroadcastReceiver? = null
+    private var lastAutoMoodStartAttemptMs = 0L
+
+    /** The lamp exactly as the user left it before the music mood took over, restored on stop. */
+    private data class LampSnapshot(
+        val on: Boolean,
+        val brightness: Int,
+        val pattern: MoodColorType,
+        val red: Int,
+        val green: Int,
+        val blue: Int
+    )
 
     init {
         observePreferences()
         observeBluetooth()
         observeVisualizer()
         startMediaPlaybackPolling()
+        observeWirelessCharging()
+        startAutoMoodMonitor()
         refreshNfcStatus()
     }
 
@@ -203,6 +230,7 @@ class StoneManager(private val appContext: Context) {
             nfcWelcomeEnabled = prefs.nfcWelcomeEnabled,
             nfcWelcomeLight = prefs.nfcWelcomeLight,
             nfcWelcomeSoundEnabled = prefs.nfcWelcomeSoundEnabled,
+            autoMoodOnWirelessCharge = prefs.autoMoodOnWirelessCharge,
             themePreference = prefs.themePreference
         )
 
@@ -222,7 +250,9 @@ class StoneManager(private val appContext: Context) {
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
                     telemetryPollJob?.cancel()
                     if (_state.value.visualizer.isRunning) {
-                        stopMusicMood()
+                        stopMusicMood(userInitiated = false)
+                    } else {
+                        publishAutoMoodState()
                     }
                 }
             }
@@ -670,8 +700,22 @@ class StoneManager(private val appContext: Context) {
      */
     fun startMusicMood(): Boolean {
         val cur = _state.value
-        if (lampOnBeforeMood == null) lampOnBeforeMood = cur.lampOn
+        var snapshotJustCaptured = false
+        if (lampBeforeMood == null) {
+            lampBeforeMood = LampSnapshot(
+                on = cur.lampOn,
+                brightness = cur.lampBrightness,
+                pattern = cur.lampPattern,
+                red = cur.lampRed,
+                green = cur.lampGreen,
+                blue = cur.lampBlue
+            )
+            snapshotJustCaptured = true
+        }
         val started = visualizer.start(Rgb(cur.lampRed, cur.lampGreen, cur.lampBlue))
+        if (!started && snapshotJustCaptured) {
+            lampBeforeMood = null
+        }
         if (started) {
             visualizer.setBaseBrightness(cur.lampBrightness)
             _state.value = cur.copy(lampOn = true, lampPattern = MoodColorType.SOLID)
@@ -693,22 +737,44 @@ class StoneManager(private val appContext: Context) {
         return started
     }
 
-    fun stopMusicMood() {
+    /**
+     * Stops the music mood link and puts the lamp back the way the user had it.
+     *
+     * @param userInitiated true for a tap on the stop button or the lamp power switch; the automatic
+     *   rule then stays quiet until the charge session or the current playback cycle ends.
+     */
+    fun stopMusicMood(userInitiated: Boolean = true) {
+        if (userInitiated) autoMoodPolicy.onUserStopped() else autoMoodPolicy.onAutoStopped()
         visualizer.stop()
         val cur = _state.value
-        val restoreOn = lampOnBeforeMood ?: cur.lampOn
-        lampOnBeforeMood = null
-        _state.value = cur.copy(lampOn = restoreOn)
+        val snapshot = lampBeforeMood
+        lampBeforeMood = null
+        val restoreOn = snapshot?.on ?: cur.lampOn
+        val restoreBrightness = cur.lampBrightness
+        val restorePattern = snapshot?.pattern ?: cur.lampPattern
+        val restoreRed = snapshot?.red ?: cur.lampRed
+        val restoreGreen = snapshot?.green ?: cur.lampGreen
+        val restoreBlue = snapshot?.blue ?: cur.lampBlue
+        _state.value = cur.copy(
+            lampOn = restoreOn,
+            lampBrightness = restoreBrightness,
+            lampPattern = restorePattern,
+            lampRed = restoreRed,
+            lampGreen = restoreGreen,
+            lampBlue = restoreBlue,
+            isAutoMoodActive = autoMoodPolicy.isAutoMoodActive
+        )
+        visualizer.setBaseBrightness(restoreBrightness)
         if (cur.connectionStatus == ConnectionStatus.CONNECTED) {
             scope.launch {
                 if (restoreOn) {
                     send(
                         AlphaSpeakCodec.setRunMoodLightRun(
-                            cur.lampBrightness,
-                            cur.lampPattern,
-                            cur.lampRed,
-                            cur.lampGreen,
-                            cur.lampBlue
+                            restoreBrightness,
+                            restorePattern,
+                            restoreRed,
+                            restoreGreen,
+                            restoreBlue
                         ),
                         "MOOD_RESTORE_LAMP"
                     )
@@ -734,6 +800,126 @@ class StoneManager(private val appContext: Context) {
             ),
             "MOOD_RGB(${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
         )
+    }
+
+    // --- Automatic music mood: wireless charging + music playing ---
+
+    fun setAutoMoodOnWirelessCharge(enabled: Boolean) {
+        _state.value = _state.value.copy(autoMoodOnWirelessCharge = enabled)
+        scope.launch { preferences.saveAutoMoodOnWirelessCharge(enabled) }
+        if (!enabled) {
+            // Turning the automation off releases the lamp: hand it back to the user's own preset.
+            if (autoMoodPolicy.isAutoMoodActive && _state.value.visualizer.isRunning) {
+                stopMusicMood(userInitiated = false)
+            }
+            autoMoodPolicy.reset()
+            publishAutoMoodState()
+        } else {
+            lastAutoMoodStartAttemptMs = 0L
+            evaluateAutoMood()
+        }
+    }
+
+    /** Registers the battery broadcast and seeds the current plugged state from its sticky intent. */
+    private fun observeWirelessCharging() {
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+                applyWirelessCharging(
+                    AutoMoodPolicy.isWirelessPlugged(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0))
+                )
+            }
+        }
+        wirelessReceiver = receiver
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        refreshWirelessChargingFromSticky()
+    }
+
+    /** ACTION_BATTERY_CHANGED is sticky: a null receiver returns the last broadcast. */
+    private fun refreshWirelessChargingFromSticky() {
+        val sticky = runCatching {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return
+        applyWirelessCharging(
+            AutoMoodPolicy.isWirelessPlugged(sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0))
+        )
+    }
+
+    private fun applyWirelessCharging(charging: Boolean) {
+        if (_state.value.isWirelessCharging == charging) return
+        _state.value = _state.value.copy(isWirelessCharging = charging)
+        evaluateAutoMood()
+    }
+
+    private fun startAutoMoodMonitor() {
+        scope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(AUTO_MOOD_POLL_MS)
+                // Battery broadcast misses nothing, but re-read the sticky value now and then in case
+                // the process was restarted while the phone sat on the charger.
+                if (tick++ % 5 == 0) refreshWirelessChargingFromSticky()
+                evaluateAutoMood()
+            }
+        }
+    }
+
+    private fun evaluateAutoMood() {
+        val cur = _state.value
+        val musicActive = isMusicActiveNow()
+        if (cur.isMusicPlaying != musicActive) {
+            _state.value = cur.copy(isMusicPlaying = musicActive)
+        }
+        val signal = AutoMoodSignal(
+            enabled = cur.autoMoodOnWirelessCharge,
+            stoneConnected = cur.connectionStatus == ConnectionStatus.CONNECTED,
+            wirelessCharging = cur.isWirelessCharging,
+            musicActive = musicActive,
+            // Read the visualizer directly: telemetry reaches StoneUiState one frame later, and the
+            // rule must not mistake that gap for "the link died" and start it twice.
+            musicMoodRunning = visualizer.telemetry.value.isRunning
+        )
+        when (autoMoodPolicy.update(SystemClock.elapsedRealtime(), signal)) {
+            AutoMoodDecision.START -> attemptAutoMoodStart()
+            AutoMoodDecision.STOP -> stopMusicMood(userInitiated = false)
+            AutoMoodDecision.IDLE -> publishAutoMoodState()
+        }
+    }
+
+    private fun attemptAutoMoodStart() {
+        val now = SystemClock.elapsedRealtime()
+        // Without the audio-capture permission the visualizer cannot start: wait for the user
+        // instead of retrying (and logging an error) every second.
+        if (!hasRecordAudioPermission()) return
+        if (now - lastAutoMoodStartAttemptMs < AUTO_MOOD_RETRY_MS) return
+        lastAutoMoodStartAttemptMs = now
+        if (startMusicMood()) {
+            autoMoodPolicy.onAutoStartSucceeded()
+        }
+        publishAutoMoodState()
+    }
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun isMusicActiveNow(): Boolean = try {
+        (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun publishAutoMoodState() {
+        if (_state.value.isAutoMoodActive == autoMoodPolicy.isAutoMoodActive) return
+        _state.value = _state.value.copy(isAutoMoodActive = autoMoodPolicy.isAutoMoodActive)
     }
 
     // --- Media control (previous / play-pause / next) ---
@@ -1142,5 +1328,11 @@ class StoneManager(private val appContext: Context) {
     private companion object {
         /** How often the play/pause button state is refreshed. */
         const val MEDIA_POLL_MS = 2_500L
+
+        /** How often the wireless-charging + playback rule is checked. */
+        const val AUTO_MOOD_POLL_MS = 1_000L
+
+        /** Minimum gap between two automatic start attempts (e.g. while audio is starting up). */
+        const val AUTO_MOOD_RETRY_MS = 15_000L
     }
 }
