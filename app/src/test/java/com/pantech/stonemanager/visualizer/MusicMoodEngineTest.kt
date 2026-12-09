@@ -13,26 +13,47 @@ class MusicMoodEngineTest {
     @Test
     fun `slow tempo maps to calm`() {
         assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(78, 0.3f))
-        assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(85, 0.9f))
+        assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(86, 0.9f))
     }
 
     @Test
     fun `medium tempo maps to groove`() {
-        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(86, 0.1f))
-        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(104, 0.2f))
-        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(120, 0.8f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(87, 0.1f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(95, 0.2f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(104, 0.3f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(108, 0.44f))
     }
 
     @Test
     fun `fast tempo maps to uptempo`() {
+        // 109~119 BPM pop and dance used to fall into the middle mood; they are neon now.
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(109, 0.1f))
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(115, 0.2f))
         assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(121, 0.1f))
         assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(158, 0.4f))
     }
 
     @Test
-    fun `unknown tempo falls back to energy`() {
+    fun `a clearly energetic song near the fast boundary is lifted to neon`() {
+        // Tempo alone keeps 100~108 BPM in ocean, but a song this hot feels fast.
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(100, 0.45f))
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(104, 0.52f))
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(108, 0.70f))
+        // Below the band, or not hot enough, the tempo verdict stands.
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(99, 0.80f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(104, 0.44f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(87, 0.95f))
+        // Candle never gets lifted by energy alone.
+        assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(80, 0.95f))
+    }
+
+    @Test
+    fun `unknown tempo falls back to energy with the lowered thresholds`() {
         assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(0, 0.10f))
+        assertEquals(TempoMood.CALM, MoodTempoRules.moodFor(0, 0.23f))
+        assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(0, 0.24f))
         assertEquals(TempoMood.GROOVE, MoodTempoRules.moodFor(0, 0.40f))
+        assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(0, 0.42f))
         assertEquals(TempoMood.UPTEMPO, MoodTempoRules.moodFor(0, 0.80f))
     }
 
@@ -44,10 +65,16 @@ class MusicMoodEngineTest {
     }
 
     @Test
-    fun `histogram folding puts 75 and 150 bpm in the same cluster`() {
+    fun `histogram folding keeps fast tempos instead of halving them`() {
         assertEquals(75f, MoodTempoRules.foldIntoBeatRange(75f), 0.01f)
-        assertEquals(75f, MoodTempoRules.foldIntoBeatRange(150f), 0.01f)
         assertEquals(128f, MoodTempoRules.foldIntoBeatRange(128f), 0.01f)
+        // 140~154 BPM used to fold to 70~77 BPM; it now keeps its own reading.
+        assertEquals(140f, MoodTempoRules.foldIntoBeatRange(140f), 0.01f)
+        assertEquals(150f, MoodTempoRules.foldIntoBeatRange(150f), 0.01f)
+        assertEquals(154f, MoodTempoRules.foldIntoBeatRange(154f), 0.01f)
+        // True octave errors are still folded into the band.
+        assertEquals(80f, MoodTempoRules.foldIntoBeatRange(160f), 0.01f)
+        assertEquals(77.5f, MoodTempoRules.foldIntoBeatRange(310f), 0.01f)
         assertEquals(70f, MoodTempoRules.foldIntoBeatRange(35f), 0.01f)
     }
 
@@ -57,11 +84,14 @@ class MusicMoodEngineTest {
         assertEquals(75f, MoodTempoRules.correctOctave(150f, 0.20f, 0.10f), 0.01f)
         // A quiet song measured at 118~140 BPM is halved back to a candle tempo.
         assertEquals(66f, MoodTempoRules.correctOctave(132f, 0.18f, 0.05f), 0.01f)
-        // Loud, bright fast song read at half speed: double it back.
+        // Loud, bright fast song read at half speed: double it back. 0.36 energy is enough now.
         assertEquals(150f, MoodTempoRules.correctOctave(75f, 0.70f, 0.20f), 0.01f)
+        assertEquals(120f, MoodTempoRules.correctOctave(60f, 0.38f, 0.12f), 0.01f)
         // Already sensible tempos stay put.
         assertEquals(128f, MoodTempoRules.correctOctave(128f, 0.75f, 0.25f), 0.01f)
         assertEquals(100f, MoodTempoRules.correctOctave(100f, 0.22f, 0.08f), 0.01f)
+        // Too quiet to be sure: a half-speed reading that is not energetic is left alone.
+        assertEquals(80f, MoodTempoRules.correctOctave(80f, 0.20f, 0.05f), 0.01f)
     }
 
     // --- automatic transition speed ----------------------------------------
@@ -73,7 +103,11 @@ class MusicMoodEngineTest {
         assertEquals(MoodTransitionSpeed.FAST, MoodTransitionSpeed.forMood(TempoMood.UPTEMPO))
 
         assertEquals(MoodTransitionSpeed.SLOW, MoodTransitionSpeed.forBpm(72))
+        assertEquals(MoodTransitionSpeed.SLOW, MoodTransitionSpeed.forBpm(86))
+        assertEquals(MoodTransitionSpeed.BALANCED, MoodTransitionSpeed.forBpm(87))
         assertEquals(MoodTransitionSpeed.BALANCED, MoodTransitionSpeed.forBpm(104))
+        assertEquals(MoodTransitionSpeed.BALANCED, MoodTransitionSpeed.forBpm(108))
+        assertEquals(MoodTransitionSpeed.FAST, MoodTransitionSpeed.forBpm(109))
         assertEquals(MoodTransitionSpeed.FAST, MoodTransitionSpeed.forBpm(142))
         assertEquals(MoodTransitionSpeed.BALANCED, MoodTransitionSpeed.forBpm(0))
     }
@@ -233,6 +267,74 @@ class MusicMoodEngineTest {
         }
         assertEquals(TempoMood.GROOVE, last.mood)
         assertTrue(abs(last.bpm - 100) <= 12)
+    }
+
+    @Test
+    fun `a 115 bpm pop song reaches neon`() {
+        // 115 BPM used to sit in ocean under the old 120 BPM boundary.
+        val engine = MusicMoodEngine()
+        val start = 1_000L
+        var last = engine.onFftFrame(0.02f, 0.02f, 0.01f, start, quietBands())
+        for (t in start..start + 9_000L step 40L) {
+            val attack = (t - start) % 522L < 40L
+            last = engine.onFftFrame(
+                bass = if (attack) 0.60f else 0.15f,
+                mid = 0.22f,
+                high = 0.10f,
+                nowMs = t,
+                lowBands = kickBands(attack, 0.50f, 0.10f)
+            )
+        }
+        assertEquals(TempoMood.UPTEMPO, last.mood)
+        assertTrue("tempo should sit near 115 BPM but was ${last.bpm}", abs(last.bpm - 115) <= 12)
+    }
+
+    @Test
+    fun `a 145 bpm dance track is not folded to half speed`() {
+        // The old [70, 140) folding turned this into ~72 BPM, so it never reached neon.
+        val engine = MusicMoodEngine()
+        val start = 1_000L
+        var last = engine.onFftFrame(0.02f, 0.02f, 0.01f, start, quietBands())
+        for (t in start..start + 9_000L step 40L) {
+            val attack = (t - start) % 414L < 40L
+            last = engine.onFftFrame(
+                bass = if (attack) 0.80f else 0.22f,
+                mid = 0.30f,
+                high = 0.22f,
+                nowMs = t,
+                lowBands = kickBands(attack, 0.60f, 0.10f)
+            )
+        }
+        assertEquals(TempoMood.UPTEMPO, last.mood)
+        assertTrue("tempo should sit near 145 BPM but was ${last.bpm}", abs(last.bpm - 145) <= 14)
+        assertEquals(MoodTransitionSpeed.FAST, last.transition)
+    }
+
+    @Test
+    fun `at the same 100 bpm tempo only a hot song is lifted to neon`() {
+        fun run(attackBass: Float, restBass: Float, mid: Float, high: Float): MoodReading {
+            val engine = MusicMoodEngine()
+            val start = 1_000L
+            var reading = engine.onFftFrame(0.02f, 0.02f, 0.01f, start, quietBands())
+            for (t in start..start + 9_000L step 40L) {
+                val attack = (t - start) % 600L < 40L
+                reading = engine.onFftFrame(
+                    bass = if (attack) attackBass else restBass,
+                    mid = mid,
+                    high = high,
+                    nowMs = t,
+                    lowBands = kickBands(attack, 0.60f, 0.10f)
+                )
+            }
+            return reading
+        }
+
+        val hot = run(0.95f, 0.55f, 0.55f, 0.35f)
+        assertEquals(TempoMood.UPTEMPO, hot.mood)
+        assertTrue("hot 100 BPM song should read in the band but was ${hot.bpm}", hot.bpm in 95..110)
+
+        val soft = run(0.60f, 0.15f, 0.18f, 0.06f)
+        assertEquals(TempoMood.GROOVE, soft.mood)
     }
 
     // --- engine behaviour --------------------------------------------------

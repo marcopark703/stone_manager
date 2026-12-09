@@ -35,7 +35,7 @@ enum class TempoMood(
         labelKo = "촛불",
         tempoLabelKo = "느림",
         descriptionKo = "앰버 · 딥 오렌지 · 골드",
-        bpmHint = "~85 BPM 이하",
+        bpmHint = "~86 BPM 이하",
         palette = listOf(
             Rgb(255, 158, 44),   // #FF9E2C amber
             Rgb(255, 110, 26),   // #FF6E1A deep orange
@@ -48,7 +48,7 @@ enum class TempoMood(
         labelKo = "오션",
         tempoLabelKo = "중간",
         descriptionKo = "딥 블루 · 시안 · 에메랄드",
-        bpmHint = "85~120 BPM",
+        bpmHint = "87~108 BPM",
         palette = listOf(
             Rgb(30, 107, 255),   // #1E6BFF deep blue
             Rgb(0, 194, 255),    // #00C2FF cyan
@@ -61,7 +61,7 @@ enum class TempoMood(
         labelKo = "네온",
         tempoLabelKo = "빠름",
         descriptionKo = "핫 마젠타 · 코랄 레드 · 네온 퍼플",
-        bpmHint = "120 BPM 이상",
+        bpmHint = "109 BPM 이상",
         palette = listOf(
             Rgb(255, 46, 147),   // #FF2E93 hot magenta
             Rgb(255, 53, 84),    // #FF3554 coral red (nudged pink so it never sits in the candle orange)
@@ -111,12 +111,21 @@ enum class MoodTransitionSpeed(
 
 /** Tempo/energy → mood rules, split out so they can be tested without Android. */
 object MoodTempoRules {
-    const val CALM_MAX_BPM = 85
-    const val GROOVE_MAX_BPM = 120
+    /** 87 BPM and up is no longer a candle song. */
+    const val CALM_MAX_BPM = 86
+
+    /** 109 BPM and up is neon: 109~119 BPM pop/dance belongs in the hot palette. */
+    const val GROOVE_MAX_BPM = 108
 
     /** Energy thresholds used when no kick tempo can be measured yet. */
-    private const val GROOVE_ENERGY = 0.30f
-    private const val UPTEMPO_ENERGY = 0.55f
+    private const val GROOVE_ENERGY = 0.24f
+    private const val UPTEMPO_ENERGY = 0.42f
+
+    // --- energy lift at the fast boundary ----------------------------------
+    // Tempo alone leaves a 100~108 BPM club track in ocean even when it clearly feels fast. A song
+    // that is this hot is lifted into neon; anything below that energy keeps the tempo's verdict.
+    private const val BOUNDARY_LIFT_MIN_BPM = 100
+    private const val BOUNDARY_LIFT_ENERGY = 0.45f
 
     // --- octave correction -------------------------------------------------
     // A ballad whose bass hits twice per beat reads as double its real tempo. Folding alone cannot
@@ -124,8 +133,10 @@ object MoodTempoRules {
     // overall energy and high-frequency content the song has.
     private const val CALM_ENERGY = 0.34f
     private const val CALM_HIGH_RATIO = 0.26f
-    private const val ENERGETIC_ENERGY = 0.55f
-    private const val ENERGETIC_HIGH_RATIO = 0.12f
+
+    /** A fast song read at half speed only needs a modest level to be doubled back. */
+    private const val ENERGETIC_ENERGY = 0.36f
+    private const val ENERGETIC_HIGH_RATIO = 0.10f
     private const val CALM_HALVE_BPM = 118f
     private const val FAST_DOUBLE_BPM = 88f
 
@@ -140,6 +151,8 @@ object MoodTempoRules {
         }
         return when {
             bpm <= CALM_MAX_BPM -> TempoMood.CALM
+            bpm >= BOUNDARY_LIFT_MIN_BPM && bpm <= GROOVE_MAX_BPM && level >= BOUNDARY_LIFT_ENERGY ->
+                TempoMood.UPTEMPO
             bpm <= GROOVE_MAX_BPM -> TempoMood.GROOVE
             else -> TempoMood.UPTEMPO
         }
@@ -157,12 +170,16 @@ object MoodTempoRules {
         return bpm.roundToInt().coerceIn(1, 240)
     }
 
-    /** Folds a tempo into [70, 140) so intervals of one song land in a single histogram cluster. */
+    /**
+     * Folds a tempo into [65, 155) so intervals of one song land in a single histogram cluster,
+     * while a genuinely fast song keeps its own reading. The old 140 BPM ceiling folded 140~154 BPM
+     * songs to half speed (70~77 BPM), which is why fast tracks kept landing in the middle mood.
+     */
     fun foldIntoBeatRange(bpm: Float): Float {
         if (bpm.isNaN() || bpm <= 0f) return 0f
         var value = bpm
-        while (value < 70f) value *= 2f
-        while (value >= 140f) value /= 2f
+        while (value < 65f) value *= 2f
+        while (value >= 155f) value /= 2f
         return value
     }
 
@@ -231,7 +248,7 @@ data class MoodReading(
  * Beat detection works on the **spectral flux** of the 40~300 Hz region: the positive frame-to-frame
  * rise of each low bin, not the raw loudness. A steady bass pad keeps a high magnitude but almost no
  * flux, so it no longer registers a kick; a real attack spikes the low bins and does. Peak intervals
- * are collected in a 2 BPM histogram over 70~140 BPM, the winning cluster is averaged, and
+ * are collected in a 2 BPM histogram over 65~155 BPM, the winning cluster is averaged, and
  * [MoodTempoRules.correctOctave] then decides whether the song is really at half or double that
  * tempo from its energy and high-frequency content.
  *
@@ -366,7 +383,7 @@ class MusicMoodEngine(
     }
 
     /**
-     * Builds a 2 BPM histogram of the peak intervals (folded into 70~140 BPM), takes the weighted
+     * Builds a 2 BPM histogram of the peak intervals (folded into 65~155 BPM), takes the weighted
      * mean of the winning cluster, then corrects the octave from the song's energy.
      */
     private fun estimateBpm(nowMs: Long, level: Float, highRatio: Float): Int {
@@ -482,9 +499,9 @@ class MusicMoodEngine(
         private const val MIN_INTERVAL_MS = 240f
         private const val MAX_INTERVAL_MS = 2_000f
 
-        private const val BEAT_MIN_BPM = 70f
+        private const val BEAT_MIN_BPM = 65f
         private const val BPM_BIN_WIDTH = 2f
-        private const val HISTOGRAM_BINS = 35
+        private const val HISTOGRAM_BINS = 45
         private const val HISTOGRAM_SUPPORT = 0.30f
     }
 }
