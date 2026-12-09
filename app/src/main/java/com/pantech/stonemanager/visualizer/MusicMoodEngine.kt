@@ -18,10 +18,10 @@ data class Rgb(val red: Int, val green: Int, val blue: Int) {
 /**
  * The three tempo moods the lamp follows.
  *
- * Each mood owns a small palette of neighbouring colours. The lamp slowly travels along that
- * palette (see [MoodTempoRules.paletteColor]) instead of jumping to a single flat RGB value, so
- * the light keeps moving gently like the STONE's own presets while never leaving the mood's
- * family of colours.
+ * The three colour families are fully separated — a candle mood never shows a blue, an ocean mood
+ * never shows a warm tone, and the neon mood stays in the hot magenta/purple range — so the room
+ * colour alone tells which tempo band the song is in. Each mood owns three neighbouring colours and
+ * the lamp travels slowly along that palette (see [MoodTempoRules.paletteColor]).
  */
 enum class TempoMood(
     val labelKo: String,
@@ -30,37 +30,42 @@ enum class TempoMood(
     val bpmHint: String,
     val palette: List<Rgb>
 ) {
+    /** Slow, quiet songs: only warm candle tones. */
     CALM(
-        labelKo = "잔잔함",
+        labelKo = "촛불",
         tempoLabelKo = "느림",
-        descriptionKo = "따뜻한 앰버에서 딥 블루로",
+        descriptionKo = "앰버 · 딥 오렌지 · 골드",
         bpmHint = "~85 BPM 이하",
         palette = listOf(
-            Rgb(255, 170, 88),   // #FFAA58 warm amber
-            Rgb(96, 124, 214),   // #607CD6 deep blue
-            Rgb(255, 198, 132)   // #FFC684 soft apricot
+            Rgb(255, 158, 44),   // #FF9E2C amber
+            Rgb(255, 110, 26),   // #FF6E1A deep orange
+            Rgb(255, 208, 107)   // #FFD06B gold
         )
     ),
+
+    /** Mid-tempo songs: only cool blue/cyan/emerald tones. */
     GROOVE(
-        labelKo = "그루브",
+        labelKo = "오션",
         tempoLabelKo = "중간",
-        descriptionKo = "에메랄드 · 시안 · 바이올렛",
+        descriptionKo = "딥 블루 · 시안 · 에메랄드",
         bpmHint = "85~120 BPM",
         palette = listOf(
-            Rgb(62, 214, 158),   // #3ED69E emerald
-            Rgb(66, 186, 255),   // #42BAFF cyan
-            Rgb(150, 124, 255)   // #967CFF violet
+            Rgb(30, 107, 255),   // #1E6BFF deep blue
+            Rgb(0, 194, 255),    // #00C2FF cyan
+            Rgb(36, 214, 165)    // #24D6A5 emerald
         )
     ),
+
+    /** Fast songs: only hot magenta/coral/purple tones. */
     UPTEMPO(
-        labelKo = "업템포",
+        labelKo = "네온",
         tempoLabelKo = "빠름",
-        descriptionKo = "마젠타 · 코랄 레드",
+        descriptionKo = "핫 마젠타 · 코랄 레드 · 네온 퍼플",
         bpmHint = "120 BPM 이상",
         palette = listOf(
-            Rgb(255, 74, 158),   // #FF4A9E magenta
-            Rgb(255, 108, 92),   // #FF6C5C coral red
-            Rgb(206, 86, 214)    // #CE56D6 orchid
+            Rgb(255, 46, 147),   // #FF2E93 hot magenta
+            Rgb(255, 53, 84),    // #FF3554 coral red (nudged pink so it never sits in the candle orange)
+            Rgb(180, 59, 255)    // #B43BFF neon purple
         )
     );
 
@@ -69,18 +74,38 @@ enum class TempoMood(
     }
 }
 
-/** How slowly the lamp is allowed to drift to a new mood colour. */
-enum class MoodFadeSpeed(
+/**
+ * How quickly the lamp is allowed to move to the mood colour.
+ *
+ * The speed is no longer a user setting: it follows the tempo the engine measured. A slow candle
+ * song gets a long, slow cross-fade; a fast neon song gets a short one, so the light keeps up with
+ * the music without ever flashing.
+ */
+enum class MoodTransitionSpeed(
     val labelKo: String,
     val hintKo: String,
     val fadeMs: Long,
     val dispatchIntervalMs: Long
 ) {
-    SLOW("느리게", "약 6초에 걸쳐 서서히 섞임 · 패킷 0.9초 간격", 6_000L, 900L),
-    BALANCED("보통", "약 2.6초에 걸쳐 바뀜 · 패킷 0.6초 간격", 2_600L, 600L);
+    SLOW("느림", "약 5.5초에 걸쳐 서서히 섞임 · 패킷 0.85초 간격", 5_500L, 850L),
+    BALANCED("보통", "약 2.6초에 걸쳐 바뀜 · 패킷 0.6초 간격", 2_600L, 600L),
+    FAST("빠름", "약 1.3초에 걸쳐 바뀜 · 패킷 0.45초 간격", 1_300L, 450L);
 
     companion object {
-        fun fromKey(key: String?): MoodFadeSpeed = entries.firstOrNull { it.name == key } ?: BALANCED
+        /** The speed that belongs to a mood, used when the engine already picked one. */
+        fun forMood(mood: TempoMood): MoodTransitionSpeed = when (mood) {
+            TempoMood.CALM -> SLOW
+            TempoMood.GROOVE -> BALANCED
+            TempoMood.UPTEMPO -> FAST
+        }
+
+        /** The same mapping straight from a measured tempo. */
+        fun forBpm(bpm: Int): MoodTransitionSpeed = when {
+            bpm <= 0 -> BALANCED
+            bpm <= MoodTempoRules.CALM_MAX_BPM -> SLOW
+            bpm <= MoodTempoRules.GROOVE_MAX_BPM -> BALANCED
+            else -> FAST
+        }
     }
 }
 
@@ -92,6 +117,17 @@ object MoodTempoRules {
     /** Energy thresholds used when no kick tempo can be measured yet. */
     private const val GROOVE_ENERGY = 0.30f
     private const val UPTEMPO_ENERGY = 0.55f
+
+    // --- octave correction -------------------------------------------------
+    // A ballad whose bass hits twice per beat reads as double its real tempo. Folding alone cannot
+    // decide, because a genuinely fast song looks the same, so the octave is chosen from how much
+    // overall energy and high-frequency content the song has.
+    private const val CALM_ENERGY = 0.34f
+    private const val CALM_HIGH_RATIO = 0.26f
+    private const val ENERGETIC_ENERGY = 0.55f
+    private const val ENERGETIC_HIGH_RATIO = 0.12f
+    private const val CALM_HALVE_BPM = 118f
+    private const val FAST_DOUBLE_BPM = 88f
 
     fun moodFor(bpm: Int, energy: Float): TempoMood {
         val level = energy.coerceIn(0f, 1f)
@@ -119,6 +155,38 @@ object MoodTempoRules {
         while (bpm < 70f) bpm *= 2f
         while (bpm > 180f) bpm /= 2f
         return bpm.roundToInt().coerceIn(1, 240)
+    }
+
+    /** Folds a tempo into [70, 140) so intervals of one song land in a single histogram cluster. */
+    fun foldIntoBeatRange(bpm: Float): Float {
+        if (bpm.isNaN() || bpm <= 0f) return 0f
+        var value = bpm
+        while (value < 70f) value *= 2f
+        while (value >= 140f) value /= 2f
+        return value
+    }
+
+    /**
+     * Picks the octave that fits the song's energy.
+     *
+     * - A calm song (low overall energy *and* little high-frequency content) measured at 118~140
+     *   BPM is almost always a slow song whose bass doubles the beat, so it is halved.
+     * - A loud, bright song measured at 88 BPM or less is almost always a fast song read at half
+     *   speed, so it is doubled.
+     *
+     * Anything else is returned unchanged.
+     */
+    fun correctOctave(bpm: Float, energy: Float, highRatio: Float): Float {
+        if (bpm.isNaN() || bpm <= 0f) return 0f
+        val level = energy.coerceIn(0f, 1f)
+        val highs = highRatio.coerceIn(0f, 1f)
+        val calm = level < CALM_ENERGY && highs < CALM_HIGH_RATIO
+        val energetic = level >= ENERGETIC_ENERGY && highs >= ENERGETIC_HIGH_RATIO
+        return when {
+            calm && bpm >= CALM_HALVE_BPM -> (bpm / 2f).coerceAtLeast(50f)
+            energetic && bpm <= FAST_DOUBLE_BPM -> (bpm * 2f).coerceAtMost(190f)
+            else -> bpm
+        }
     }
 
     /**
@@ -153,20 +221,27 @@ data class MoodReading(
     val bpm: Int,
     val energy: Float,
     val targetColor: Rgb,
+    val transition: MoodTransitionSpeed,
     val isSilent: Boolean
 )
 
 /**
  * Turns the FFT of the phone's own audio output into a slow-moving mood.
  *
- * Nothing here drives brightness frame by frame: kicks are only used to *estimate the tempo* over
- * the last [peakWindowMs] and to measure the energy level. A mood change then has to survive
- * [zoneHoldMs] before it is accepted, so a single loud fill or a quiet breakdown does not repaint
- * the room.
+ * Beat detection works on the **spectral flux** of the 40~300 Hz region: the positive frame-to-frame
+ * rise of each low bin, not the raw loudness. A steady bass pad keeps a high magnitude but almost no
+ * flux, so it no longer registers a kick; a real attack spikes the low bins and does. Peak intervals
+ * are collected in a 2 BPM histogram over 70~140 BPM, the winning cluster is averaged, and
+ * [MoodTempoRules.correctOctave] then decides whether the song is really at half or double that
+ * tempo from its energy and high-frequency content.
+ *
+ * Nothing here drives brightness frame by frame: attacks are only used to *estimate the tempo* and
+ * to measure the energy level. A mood change then has to survive [zoneHoldMs] before it is accepted,
+ * so a single loud fill or a quiet breakdown does not repaint the room.
  */
 class MusicMoodEngine(
     private val peakWindowMs: Long = 8_000L,
-    private val peakCooldownMs: Long = 220L,
+    private val peakCooldownMs: Long = 200L,
     private val zoneHoldMs: Long = 2_800L,
     private val phaseCycleMs: Long = 42_000L,
     private val silenceHoldMs: Long = 9_000L
@@ -174,6 +249,10 @@ class MusicMoodEngine(
     private val peakTimes = ArrayDeque<Long>()
     private var averageBass = START_AVERAGE
     private var lastPeakAtMs = NEVER
+
+    /** Low-band magnitudes of the previous frame, for the positive spectral flux. */
+    private var previousBands = FloatArray(0)
+    private var fluxAverage = 0f
 
     private var smoothBass = 0f
     private var smoothMid = 0f
@@ -193,6 +272,8 @@ class MusicMoodEngine(
         peakTimes.clear()
         averageBass = START_AVERAGE
         lastPeakAtMs = NEVER
+        previousBands = FloatArray(0)
+        fluxAverage = 0f
         smoothBass = 0f
         smoothMid = 0f
         smoothHigh = 0f
@@ -205,9 +286,20 @@ class MusicMoodEngine(
     }
 
     /**
-     * Feeds one FFT frame's band energies (each roughly 0..1).
+     * Feeds one FFT frame.
+     *
+     * @param bass / [mid] / [high] average band magnitudes (roughly 0..1): ≤250 Hz, ≤2 kHz, ≤8 kHz.
+     * @param lowBands per-bin magnitudes of the 40~300 Hz region, used for the spectral flux. When
+     *   it is empty (older callers or tests without a spectrum) beat detection falls back to the
+     *   plain bass-rise method.
      */
-    fun onFftFrame(bass: Float, mid: Float, high: Float, nowMs: Long): MoodReading {
+    fun onFftFrame(
+        bass: Float,
+        mid: Float,
+        high: Float,
+        nowMs: Long,
+        lowBands: FloatArray = NO_BANDS
+    ): MoodReading {
         if (phaseOriginMs == NEVER) phaseOriginMs = nowMs
 
         val b = sanitize(bass)
@@ -219,11 +311,21 @@ class MusicMoodEngine(
         smoothHigh = smoothHigh * 0.65f + h.coerceAtMost(1f) * 0.35f
         val level = (smoothBass * 0.50f + smoothMid * 0.30f + smoothHigh * 0.20f).coerceIn(0f, 1f)
         if (level >= SILENCE_LEVEL) lastLoudAtMs = nowMs
+        val totalBands = smoothBass + smoothMid + smoothHigh
+        val highRatio = if (totalBands > 1e-4f) (smoothHigh / totalBands).coerceIn(0f, 1f) else 0f
 
-        val threshold = (averageBass * PEAK_RISE).coerceAtLeast(PEAK_FLOOR)
-        val isPeak = b > threshold
-        averageBass = averageBass * (1f - PEAK_AVERAGE_DECAY) + b * PEAK_AVERAGE_DECAY
-        if (isPeak && nowMs - lastPeakAtMs >= peakCooldownMs) {
+        val attack = if (lowBands.size >= MIN_SPECTRUM_BINS) {
+            val flux = spectralFlux(lowBands)
+            val threshold = maxOf(FLUX_FLOOR, fluxAverage * FLUX_RISE)
+            fluxAverage = fluxAverage * (1f - FLUX_DECAY) + flux * FLUX_DECAY
+            flux > threshold && level > SILENCE_LEVEL
+        } else {
+            val threshold = (averageBass * PEAK_RISE).coerceAtLeast(PEAK_FLOOR)
+            averageBass = averageBass * (1f - PEAK_AVERAGE_DECAY) + b * PEAK_AVERAGE_DECAY
+            b > threshold && level > SILENCE_LEVEL
+        }
+
+        if (attack && nowMs - lastPeakAtMs >= peakCooldownMs) {
             lastPeakAtMs = nowMs
             peakTimes.addLast(nowMs)
             while (peakTimes.size > MAX_PEAKS) peakTimes.removeFirst()
@@ -232,7 +334,7 @@ class MusicMoodEngine(
             peakTimes.removeFirst()
         }
 
-        smoothedBpm = estimateBpm(nowMs)
+        smoothedBpm = estimateBpm(nowMs, level, highRatio)
         updateMood(MoodTempoRules.moodFor(smoothedBpm, level), nowMs)
 
         val silent = lastLoudAtMs == NEVER || nowMs - lastLoudAtMs > silenceHoldMs
@@ -242,26 +344,97 @@ class MusicMoodEngine(
             bpm = smoothedBpm,
             energy = level,
             targetColor = MoodTempoRules.paletteColor(activeMood, phase),
+            transition = MoodTransitionSpeed.forMood(activeMood),
             isSilent = silent
         )
     }
 
-    private fun estimateBpm(nowMs: Long): Int {
-        if (lastPeakAtMs == NEVER || nowMs - lastPeakAtMs > BPM_FORGET_MS || peakTimes.size < 2) {
+    /** Positive frame-to-frame rise of the low bins, averaged over bins. */
+    private fun spectralFlux(bands: FloatArray): Float {
+        if (previousBands.size != bands.size) {
+            previousBands = FloatArray(bands.size) { sanitize(bands[it]) }
+            return 0f
+        }
+        var rise = 0f
+        for (i in bands.indices) {
+            val current = sanitize(bands[i])
+            val delta = current - previousBands[i]
+            if (delta > 0f) rise += delta
+            previousBands[i] = current
+        }
+        return (rise / bands.size).coerceIn(0f, 2f)
+    }
+
+    /**
+     * Builds a 2 BPM histogram of the peak intervals (folded into 70~140 BPM), takes the weighted
+     * mean of the winning cluster, then corrects the octave from the song's energy.
+     */
+    private fun estimateBpm(nowMs: Long, level: Float, highRatio: Float): Int {
+        if (lastPeakAtMs == NEVER || nowMs - lastPeakAtMs > BPM_FORGET_MS || peakTimes.size < 3) {
             smoothedBpm = 0
             return 0
         }
-        val intervals = peakTimes.toList()
-            .zipWithNext { a, b -> (b - a).toFloat() }
-            .sorted()
-        if (intervals.isEmpty()) return smoothedBpm
-        val median = intervals[intervals.size / 2]
-        if (median <= 0f) return smoothedBpm
-        val raw = MoodTempoRules.foldBpm(60_000f / median)
-        if (raw <= 0) return smoothedBpm
+        val times = peakTimes.toList()
+        val intervals = ArrayList<Float>(times.size - 1)
+        for (i in 1 until times.size) {
+            val ms = (times[i] - times[i - 1]).toFloat()
+            if (ms in MIN_INTERVAL_MS..MAX_INTERVAL_MS) intervals.add(ms)
+        }
+        if (intervals.size < 2) return smoothedBpm
+
+        val weights = FloatArray(HISTOGRAM_BINS)
+        var total = 0f
+        intervals.forEachIndexed { index, ms ->
+            val folded = MoodTempoRules.foldIntoBeatRange(60_000f / ms)
+            val recency = recencyWeight(index, intervals.size)
+            weights[binOf(folded)] += recency
+            total += recency
+        }
+        if (total <= 0f) return smoothedBpm
+
+        var bestBin = 0
+        var bestScore = -1f
+        for (i in weights.indices) {
+            val before = if (i > 0) weights[i - 1] else 0f
+            val after = if (i < weights.lastIndex) weights[i + 1] else 0f
+            val score = weights[i] + 0.5f * (before + after)
+            if (score > bestScore) {
+                bestScore = score
+                bestBin = i
+            }
+        }
+        if (bestScore / total < HISTOGRAM_SUPPORT) return smoothedBpm
+
+        var sum = 0f
+        var weightSum = 0f
+        intervals.forEachIndexed { index, ms ->
+            val folded = MoodTempoRules.foldIntoBeatRange(60_000f / ms)
+            if (abs(binOf(folded) - bestBin) <= 1) {
+                val recency = recencyWeight(index, intervals.size)
+                sum += folded * recency
+                weightSum += recency
+            }
+        }
+        if (weightSum <= 0f) return smoothedBpm
+
+        val candidate = MoodTempoRules.correctOctave(sum / weightSum, level, highRatio)
+        if (candidate <= 0f) return smoothedBpm
         // Blend so one odd interval does not flicker the BPM readout.
-        smoothedBpm = if (smoothedBpm == 0) raw else (smoothedBpm * 0.55f + raw * 0.45f).roundToInt()
+        smoothedBpm = if (smoothedBpm == 0) {
+            candidate.roundToInt()
+        } else {
+            (smoothedBpm * 0.55f + candidate * 0.45f).roundToInt()
+        }
         return smoothedBpm
+    }
+
+    private fun recencyWeight(index: Int, size: Int): Float =
+        0.45f + 0.55f * (index + 1).toFloat() / size.coerceAtLeast(1)
+
+    private fun binOf(foldedBpm: Float): Int {
+        if (foldedBpm <= 0f) return 0
+        val raw = ((foldedBpm - BEAT_MIN_BPM) / BPM_BIN_WIDTH).toInt()
+        return raw.coerceIn(0, HISTOGRAM_BINS - 1)
     }
 
     private fun updateMood(candidate: TempoMood, nowMs: Long) {
@@ -291,12 +464,28 @@ class MusicMoodEngine(
         /** Below this overall level the app treats the room as quiet. */
         const val SILENCE_LEVEL = 0.035f
 
+        private val NO_BANDS = FloatArray(0)
+        private const val MIN_SPECTRUM_BINS = 2
+
         private const val START_AVERAGE = 0.08f
         private const val PEAK_RISE = 1.36f
         private const val PEAK_FLOOR = 0.16f
         private const val PEAK_AVERAGE_DECAY = 0.06f
+
+        /** Spectral flux onset gate: absolute floor, rise over the running average, adaptation. */
+        private const val FLUX_FLOOR = 0.010f
+        private const val FLUX_RISE = 1.7f
+        private const val FLUX_DECAY = 0.04f
+
         private const val BPM_FORGET_MS = 4_000L
-        private const val MAX_PEAKS = 9
+        private const val MAX_PEAKS = 12
+        private const val MIN_INTERVAL_MS = 240f
+        private const val MAX_INTERVAL_MS = 2_000f
+
+        private const val BEAT_MIN_BPM = 70f
+        private const val BPM_BIN_WIDTH = 2f
+        private const val HISTOGRAM_BINS = 35
+        private const val HISTOGRAM_SUPPORT = 0.30f
     }
 }
 

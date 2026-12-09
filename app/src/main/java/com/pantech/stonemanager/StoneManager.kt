@@ -28,7 +28,6 @@ import com.pantech.stonemanager.protocol.StoneProtocolEvent
 import com.pantech.stonemanager.protocol.WelcomeLightType
 import com.pantech.stonemanager.service.StoneService
 import com.pantech.stonemanager.visualizer.LampFrame
-import com.pantech.stonemanager.visualizer.MoodFadeSpeed
 import com.pantech.stonemanager.visualizer.MoodLampTelemetry
 import com.pantech.stonemanager.visualizer.Rgb
 import com.pantech.stonemanager.visualizer.StoneAudioVisualizer
@@ -108,7 +107,6 @@ data class StoneUiState(
 
     // Music mood link
     val visualizer: MoodLampTelemetry = MoodLampTelemetry(),
-    val moodFadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED,
     val isMusicPlaying: Boolean = false,
 
     // Alarm & Sleep
@@ -182,8 +180,6 @@ class StoneManager(private val appContext: Context) {
     }
 
     private fun applyPersistedSettings(prefs: StonePersistedSettings) {
-        visualizer.setFadeSpeed(prefs.moodFadeSpeed)
-
         _state.value = _state.value.copy(
             lastDeviceMac = prefs.lastDeviceMac,
             deviceName = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lastDeviceName else _state.value.deviceName,
@@ -194,7 +190,6 @@ class StoneManager(private val appContext: Context) {
             lampRed = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampRed else _state.value.lampRed,
             lampGreen = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampGreen else _state.value.lampGreen,
             lampBlue = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampBlue else _state.value.lampBlue,
-            moodFadeSpeed = prefs.moodFadeSpeed,
             audioOutputMode = prefs.audioOutputMode,
             alarmEnabled = prefs.alarmEnabled,
             alarmHour = prefs.alarmHour,
@@ -723,12 +718,6 @@ class StoneManager(private val appContext: Context) {
             }
         }
         updateServiceNotificationState()
-    }
-
-    fun updateMoodFadeSpeed(speed: MoodFadeSpeed) {
-        visualizer.setFadeSpeed(speed)
-        _state.value = _state.value.copy(moodFadeSpeed = speed)
-        scope.launch { preferences.saveMoodFadeSpeed(speed) }
     }
 
     private suspend fun sendMoodLampFrame(frame: LampFrame) {

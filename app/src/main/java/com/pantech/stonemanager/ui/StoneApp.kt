@@ -759,7 +759,6 @@ private fun ActiveTabBody(
                     if (state.visualizer.isRunning) manager.stopMusicMood()
                     else manager.startMusicMood()
                 },
-                onSelectFadeSpeed = { speed -> manager.updateMoodFadeSpeed(speed) },
                 onMediaPrevious = { manager.mediaPrevious() },
                 onMediaPlayPause = { manager.mediaTogglePlayPause() },
                 onMediaNext = { manager.mediaNext() }

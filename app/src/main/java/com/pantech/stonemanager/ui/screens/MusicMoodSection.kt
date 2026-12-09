@@ -31,8 +31,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,7 +53,7 @@ import com.pantech.stonemanager.ui.components.GlassCard
 import com.pantech.stonemanager.ui.components.PermissionWarningBanner
 import com.pantech.stonemanager.ui.components.SectionHeader
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
-import com.pantech.stonemanager.visualizer.MoodFadeSpeed
+import com.pantech.stonemanager.visualizer.MoodTransitionSpeed
 import com.pantech.stonemanager.visualizer.TempoMood
 import kotlin.math.roundToInt
 
@@ -69,7 +67,6 @@ fun MusicMoodSection(
     permissions: PermissionSnapshot,
     onRequestAudioPermission: () -> Unit,
     onToggleMusicMood: () -> Unit,
-    onSelectFadeSpeed: (MoodFadeSpeed) -> Unit,
     onMediaPrevious: () -> Unit,
     onMediaPlayPause: () -> Unit,
     onMediaNext: () -> Unit,
@@ -105,7 +102,7 @@ fun MusicMoodSection(
                 subtitle = when {
                     !vis.isRunning -> "곡의 템포와 분위기에 맞춰 무드등 색이 서서히 바뀝니다"
                     vis.isSilent -> "실행 중 · 음악을 재생하면 색이 따라옵니다"
-                    vis.estimatedBpm > 0 -> "실행 중 · ${vis.mood.labelKo} · 약 ${vis.estimatedBpm} BPM"
+                    vis.estimatedBpm > 0 -> "실행 중 · ${vis.mood.labelKo} · 약 ${vis.estimatedBpm} BPM · 자동 전환 ${vis.transitionSpeed.labelKo}"
                     else -> "실행 중 · ${vis.mood.labelKo} · 템포를 재는 중"
                 },
                 trailing = {
@@ -174,7 +171,7 @@ fun MusicMoodSection(
                     )
                     Text(
                         text = if (vis.isRunning && !vis.isSilent && vis.estimatedBpm > 0) {
-                            "약 ${vis.estimatedBpm} BPM · 현재 색 ${hexOf(vis.currentRed, vis.currentGreen, vis.currentBlue)}"
+                            "약 ${vis.estimatedBpm} BPM · 자동 전환 ${vis.transitionSpeed.labelKo} · 현재 색 ${hexOf(vis.currentRed, vis.currentGreen, vis.currentBlue)}"
                         } else {
                             vis.mood.descriptionKo
                         },
@@ -221,7 +218,7 @@ fun MusicMoodSection(
                 subtitle = when {
                     !vis.isRunning -> "연동을 시작하면 실시간으로 분석합니다"
                     vis.isSilent -> "음악이 들리지 않아 마지막 색을 유지하고 있습니다"
-                    else -> "최근 몇 초의 저음 박자 간격으로 템포를 추정합니다"
+                    else -> "최근 몇 초의 저음·중저음(40~300Hz) 스펙트럼 변화로 박자를 잡고 템포를 추정합니다"
                 }
             )
             Spacer(modifier = Modifier.height(14.dp))
@@ -268,20 +265,23 @@ fun MusicMoodSection(
             )
         }
 
-        // Fade speed
+        // Automatic transition speed: follows the tempo, no manual selection.
         GlassCard {
             SectionHeader(
-                title = "변화 속도",
-                subtitle = "색이 꺼지거나 깜빡이지 않고, 이 시간에 걸쳐 부드럽게 섞입니다."
+                title = "자동 전환 속도",
+                subtitle = if (vis.isRunning) {
+                    "지금 자동 전환 · ${vis.transitionSpeed.labelKo} — 곡 템포에 맞춰 색이 바뀌는 속도가 정해집니다."
+                } else {
+                    "곡 템포에 맞춰 색이 바뀌는 속도가 저절로 정해집니다."
+                }
             )
             Spacer(modifier = Modifier.height(12.dp))
-            MoodFadeSpeed.entries.forEachIndexed { index, speed ->
-                FadeSpeedRow(
+            MoodTransitionSpeed.entries.forEachIndexed { index, speed ->
+                TransitionRow(
                     speed = speed,
-                    selected = speed == state.moodFadeSpeed,
-                    onClick = { onSelectFadeSpeed(speed) }
+                    selected = vis.isRunning && vis.transitionSpeed == speed
                 )
-                if (index < MoodFadeSpeed.entries.lastIndex) {
+                if (index < MoodTransitionSpeed.entries.lastIndex) {
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -384,7 +384,7 @@ private fun MoodPaletteRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "${mood.tempoLabelKo} · ${mood.labelKo}",
+                    text = "${mood.labelKo} · ${mood.tempoLabelKo}",
                     style = MaterialTheme.typography.titleSmall,
                     color = palette.textPrimary,
                     maxLines = 1,
@@ -449,10 +449,9 @@ private fun EnergyBar(energy: Float, mood: TempoMood, active: Boolean) {
 }
 
 @Composable
-private fun FadeSpeedRow(
-    speed: MoodFadeSpeed,
-    selected: Boolean,
-    onClick: () -> Unit
+private fun TransitionRow(
+    speed: MoodTransitionSpeed,
+    selected: Boolean
 ) {
     val palette = LocalStonePalette.current
     val shape = RoundedCornerShape(14.dp)
@@ -462,19 +461,9 @@ private fun FadeSpeedRow(
             .clip(shape)
             .background(if (selected) palette.accentBlue.copy(alpha = 0.12f) else palette.sliderTrack.copy(alpha = 0.5f))
             .border(1.dp, if (selected) palette.accentBlue.copy(alpha = 0.55f) else palette.hairlineBorder, shape)
-            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = onClick,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = palette.accentBlue,
-                unselectedColor = palette.textTertiary
-            )
-        )
-        Spacer(modifier = Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = speed.labelKo,
@@ -487,6 +476,15 @@ private fun FadeSpeedRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary,
                 maxLines = 2
+            )
+        }
+        if (selected) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "적용 중",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.accentBlue,
+                maxLines = 1
             )
         }
     }

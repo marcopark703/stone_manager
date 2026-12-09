@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pantech.stonemanager.protocol.MoodColorType
 import com.pantech.stonemanager.protocol.WelcomeLightType
-import com.pantech.stonemanager.visualizer.MoodFadeSpeed
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -44,7 +43,6 @@ data class StonePersistedSettings(
     val lampGreen: Int = 180,
     val lampBlue: Int = 110,
     val volume: Int = 15,
-    val moodFadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.STONE_A2DP,
     val alarmEnabled: Boolean = false,
     val alarmHour: Int = 7,
@@ -72,7 +70,6 @@ class StonePreferences(private val context: Context) {
         val LAMP_G = intPreferencesKey("lamp_g")
         val LAMP_B = intPreferencesKey("lamp_b")
         val VOLUME = intPreferencesKey("volume")
-        val MOOD_FADE_SPEED = stringPreferencesKey("mood_fade_speed")
         val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val ALARM_ENABLED = booleanPreferencesKey("alarm_enabled")
         val ALARM_HOUR = intPreferencesKey("alarm_hour")
@@ -100,7 +97,6 @@ class StonePreferences(private val context: Context) {
             lampGreen = p[Keys.LAMP_G] ?: 180,
             lampBlue = p[Keys.LAMP_B] ?: 110,
             volume = p[Keys.VOLUME] ?: 15,
-            moodFadeSpeed = MoodFadeSpeed.fromKey(p[Keys.MOOD_FADE_SPEED]),
             audioOutputMode = AudioOutputMode.fromKey(p[Keys.AUDIO_OUTPUT_MODE]),
             alarmEnabled = p[Keys.ALARM_ENABLED] ?: false,
             alarmHour = p[Keys.ALARM_HOUR] ?: 7,
@@ -148,10 +144,6 @@ class StonePreferences(private val context: Context) {
 
     suspend fun saveVolume(volume: Int) {
         context.stoneDataStore.edit { it[Keys.VOLUME] = volume }
-    }
-
-    suspend fun saveMoodFadeSpeed(speed: MoodFadeSpeed) {
-        context.stoneDataStore.edit { it[Keys.MOOD_FADE_SPEED] = speed.name }
     }
 
     suspend fun saveAudioOutputMode(mode: AudioOutputMode) {

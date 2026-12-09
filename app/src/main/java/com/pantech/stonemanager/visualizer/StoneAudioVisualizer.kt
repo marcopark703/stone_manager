@@ -28,7 +28,7 @@ data class MoodLampTelemetry(
     val estimatedBpm: Int = 0,
     val energy: Float = 0f,
     val isSilent: Boolean = true,
-    val fadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED,
+    val transitionSpeed: MoodTransitionSpeed = MoodTransitionSpeed.BALANCED,
     val currentRed: Int = 255,
     val currentGreen: Int = 176,
     val currentBlue: Int = 96,
@@ -43,10 +43,11 @@ data class MoodLampTelemetry(
  * music-mood colour instead of a strobe.
  *
  * The FFT only feeds [MusicMoodEngine]: tempo and energy decide *one* mood colour family, and
- * [MoodLampSmoother] then walks to that colour over seconds. Frames are dispatched at most once
- * per [MoodFadeSpeed.dispatchIntervalMs], only when the smoothed value actually changed, and
- * never with brightness 0 or an abrupt jump. When the room goes quiet the lamp holds its last
- * colour and no packets are sent at all.
+ * [MoodLampSmoother] then walks to that colour over seconds. The transition speed is chosen from
+ * the measured tempo — [MoodTransitionSpeed] — so a candle song fades over 5.5 s and a neon song
+ * over 1.3 s. Frames are dispatched at most once per [MoodTransitionSpeed.dispatchIntervalMs],
+ * only when the smoothed value actually changed, and never with brightness 0 or an abrupt jump.
+ * When the room goes quiet the lamp holds its last colour and no packets are sent at all.
  */
 class StoneAudioVisualizer(
     private val onDispatchLampFrame: suspend (LampFrame) -> Unit
@@ -59,11 +60,8 @@ class StoneAudioVisualizer(
     private val engine = MusicMoodEngine()
     private val smoother = MoodLampSmoother()
 
-    /** Dispatch cadence and fade duration; change through [setFadeSpeed]. */
-    @Volatile var fadeSpeed: MoodFadeSpeed = MoodFadeSpeed.BALANCED
-        private set
-
     /** The user's mood lamp brightness the music mood is anchored to. */
+    @Volatile private var lastTransition: MoodTransitionSpeed = MoodTransitionSpeed.BALANCED
     @Volatile private var baseBrightness: Int = 40
 
     private val _telemetry = MutableStateFlow(MoodLampTelemetry())
@@ -80,11 +78,6 @@ class StoneAudioVisualizer(
 
     /** Wraps the last reading so the dispatch loop can pick it up from another thread. */
     private data class LatestReading(val reading: MoodReading)
-
-    fun setFadeSpeed(speed: MoodFadeSpeed) {
-        fadeSpeed = speed
-        _telemetry.value = _telemetry.value.copy(fadeSpeed = speed)
-    }
 
     fun setBaseBrightness(brightness: Int) {
         baseBrightness = brightness.coerceIn(MoodBrightness.MIN, 100)
@@ -143,7 +136,7 @@ class StoneAudioVisualizer(
             _telemetry.value = MoodLampTelemetry(
                 isRunning = true,
                 mood = TempoMood.CALM,
-                fadeSpeed = fadeSpeed,
+                transitionSpeed = lastTransition,
                 currentRed = seedColor.red,
                 currentGreen = seedColor.green,
                 currentBlue = seedColor.blue,
@@ -157,7 +150,7 @@ class StoneAudioVisualizer(
             val reason = t.message?.takeIf { it.isNotBlank() } ?: "권한 또는 세션 제한"
             _telemetry.value = MoodLampTelemetry(
                 isRunning = false,
-                fadeSpeed = fadeSpeed,
+                transitionSpeed = lastTransition,
                 error = "음악 무드 연동 시작 실패: $reason"
             )
             false
@@ -185,15 +178,18 @@ class StoneAudioVisualizer(
     }
 
     /**
-     * Owns all lamp emission: one slow step per [MoodFadeSpeed.dispatchIntervalMs].
+     * Owns all lamp emission: one slow step per [MoodTransitionSpeed.dispatchIntervalMs], with the
+     * fade duration that the current tempo picked.
      */
     private fun startDispatchLoop() {
         dispatchLoopJob = scope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val reading = latestReading?.reading
+                val transition = reading?.let { MoodTransitionSpeed.forMood(it.mood) } ?: lastTransition
 
-                if (reading != null && now - lastDispatchAtMs >= fadeSpeed.dispatchIntervalMs) {
+                if (reading != null && now - lastDispatchAtMs >= transition.dispatchIntervalMs) {
+                    lastTransition = transition
                     if (reading.isSilent) {
                         // Quiet: keep the lamp exactly as it is and send nothing.
                         lastSentColor = null
@@ -206,7 +202,7 @@ class StoneAudioVisualizer(
                             targetColor = reading.targetColor,
                             targetBrightness = targetBrightness,
                             dtMs = dt,
-                            fadeMs = fadeSpeed.fadeMs
+                            fadeMs = transition.fadeMs
                         )
                         val color = lamp.color
                         if (color != lastSentColor || lamp.brightness != lastSentBrightness) {
@@ -228,7 +224,7 @@ class StoneAudioVisualizer(
                             estimatedBpm = reading.bpm,
                             energy = reading.energy,
                             isSilent = false,
-                            fadeSpeed = fadeSpeed,
+                            transitionSpeed = transition,
                             currentRed = color.red,
                             currentGreen = color.green,
                             currentBlue = color.blue,
@@ -259,6 +255,8 @@ class StoneAudioVisualizer(
         val n = fft.size
         val binHz = srHz / n
 
+        // Per-bin magnitudes of 40~300 Hz: the spectral-flux beat detector works on these.
+        val lowBands = ArrayList<Float>(16)
         var bassSum = 0f
         var bassBins = 0
         var midSum = 0f
@@ -272,8 +270,11 @@ class StoneAudioVisualizer(
             val im = fft[2 * k + 1].toFloat()
             val mag = hypot(re, im) / 128f
             val freq = k * binHz
+            if (freq >= LOW_BAND_MIN_HZ && freq <= LOW_BAND_MAX_HZ) {
+                lowBands.add(mag.coerceIn(0f, 2f))
+            }
             when {
-                // Bass / kick band: what the tempo estimate is built from.
+                // Bass band: used for the energy reading and as the fallback onset source.
                 freq <= BASS_BAND_HZ -> {
                     bassSum += mag
                     bassBins++
@@ -293,7 +294,13 @@ class StoneAudioVisualizer(
         val rawMid = (if (midBins > 0) midSum / midBins else 0f).coerceIn(0f, 1.5f)
         val rawHigh = (if (highBins > 0) highSum / highBins else 0f).coerceIn(0f, 1.5f)
 
-        val reading = engine.onFftFrame(rawBass, rawMid, rawHigh, System.currentTimeMillis())
+        val reading = engine.onFftFrame(
+            bass = rawBass,
+            mid = rawMid,
+            high = rawHigh,
+            nowMs = System.currentTimeMillis(),
+            lowBands = lowBands.toFloatArray()
+        )
         latestReading = LatestReading(reading)
 
         _telemetry.value = _telemetry.value.copy(
@@ -302,11 +309,13 @@ class StoneAudioVisualizer(
             estimatedBpm = reading.bpm,
             energy = reading.energy,
             isSilent = reading.isSilent,
-            fadeSpeed = fadeSpeed
+            transitionSpeed = reading.transition
         )
     }
 
     private companion object {
+        const val LOW_BAND_MIN_HZ = 40f
+        const val LOW_BAND_MAX_HZ = 300f
         const val BASS_BAND_HZ = 250f
         const val MID_BAND_HZ = 2000f
         const val HIGH_BAND_HZ = 8000f
