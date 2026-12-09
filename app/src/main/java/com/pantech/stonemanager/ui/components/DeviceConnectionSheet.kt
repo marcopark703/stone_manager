@@ -306,7 +306,7 @@ private fun DeviceRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (device.looksLikeStone) {
+                if (device.isLikelyStone) {
                     Text(
                         text = "STONE",
                         style = MaterialTheme.typography.labelSmall,

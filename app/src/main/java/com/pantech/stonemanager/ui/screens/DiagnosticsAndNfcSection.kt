@@ -359,7 +359,7 @@ fun DiagnosticsAndNfcSection(
                 ) {
                     state.packetLogs.take(18).forEach { entry ->
                         Text(
-                            text = "${entry.direction} [${entry.note}] ${entry.hex}",
+                            text = "${entry.direction} [${entry.summary}]",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = if (entry.direction == "TX") palette.accentBlue else palette.accentGreen,
                             maxLines = 2,
