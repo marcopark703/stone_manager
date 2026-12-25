@@ -15,13 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -43,11 +42,10 @@ import androidx.compose.ui.unit.sp
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.permissions.StonePermissions
-import com.pantech.stonemanager.ui.components.CardLabel
+import com.pantech.stonemanager.ui.components.BrassPillSwitch
 import com.pantech.stonemanager.ui.components.ChipButton
 import com.pantech.stonemanager.ui.components.GlassCard
 import com.pantech.stonemanager.ui.components.PermissionWarningBanner
-import com.pantech.stonemanager.ui.components.PillActionButton
 import com.pantech.stonemanager.ui.components.SoftButton
 import com.pantech.stonemanager.ui.components.TintedButton
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
@@ -58,13 +56,10 @@ private val SLEEP_PRESETS = listOf(15, 30, 45, 60)
 private val WAKE_RAMPS = listOf(5, 10, 15)
 
 /**
- * 타이머 tab (web `pane-timer`): independent 수면 디밍 and 일출 기상 sections that drive the STONE
- * lamp's hardware brightness only — no phone-screen dimming overlay. The two timers are fully
- * independent and both may be armed at the same time (the sleep coroutine and the AlarmManager
- * wake alarm do not cancel each other).
- *
- * The phone alarm ringtone picker from the native app is preserved: the selected alarm sound is
- * shown by its readable title and changed through `onPickRingtone` (TYPE_ALARM).
+ * 타이머 tab (v2.2.0 copy pass): independent 수면 디밍 and 일출 기상 cards, each with its own
+ * ON/OFF switch and a single inline live status line. No duplicate subtitles or explanatory
+ * paragraphs. Final-ranked state/duration/time chips, the wake ramp and the phone alarm ringtone
+ * picker stay as they were.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -94,6 +89,17 @@ fun ScheduleSection(
     val rampSeconds = rampMinutes * 60
     val wakeTimeText = "%02d:%02d".format(state.alarmHour, state.alarmMinute)
 
+    val sleepStatusText = if (sleep.isActive) {
+        "${sleepLeftMin}분 남음 · 밝기 ${state.lampBrightness}%"
+    } else {
+        "꺼짐"
+    }
+    val wakeStatusText = when {
+        state.alarmEnabled && state.isAlarmRinging -> "일출 중 · 밝기 ${state.lampBrightness}%"
+        state.alarmEnabled -> "$wakeTimeText 대기 중"
+        else -> "꺼짐"
+    }
+
     val ringtoneLabel = remember(state.alarmRingtoneUri) {
         val resolved = runCatching {
             val uri: Uri? = if (state.alarmRingtoneUri.isBlank()) {
@@ -121,7 +127,14 @@ fun ScheduleSection(
 
         // ── 수면 디밍 ──
         GlassCard(modifier = Modifier.fillMaxWidth()) {
-            CardLabel(title = "🌙 수면 디밍", trailing = "스톤 조명만 서서히 소등")
+            TimerCardHeader(
+                title = "수면 디밍",
+                status = sleepStatusText,
+                active = sleep.isActive,
+                checked = sleep.isActive,
+                onCheckedChange = { on -> if (on) onStartSleep() else onCancelSleep() },
+                contentDescription = "수면 디밍 켜기/끄기"
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -140,28 +153,27 @@ fun ScheduleSection(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "이 기기 화면은 그대로 두고, 실제 스톤 무드등만 호박빛 → 딥레드 → 꺼짐 순서로 내려가요.",
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                color = palette.muted
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            PillActionButton(
-                text = if (sleep.isActive) "수면 디밍 중지 (${sleepLeftMin}분 남음)" else "수면 디밍 시작",
-                onClick = { if (sleep.isActive) onCancelSleep() else onStartSleep() },
-                filled = true
-            )
         }
 
         // ── 일출 기상 ──
         GlassCard(modifier = Modifier.fillMaxWidth()) {
-            CardLabel(title = "🌅 일출 기상", trailing = "스톤 조명만 서서히 점등")
+            TimerCardHeader(
+                title = "일출 기상",
+                status = wakeStatusText,
+                active = state.alarmEnabled,
+                checked = state.alarmEnabled,
+                onCheckedChange = { on ->
+                    onUpdateAlarm(
+                        on,
+                        state.alarmHour,
+                        state.alarmMinute,
+                        rampSeconds,
+                        state.alarmTargetBrightness,
+                        state.alarmRingtoneUri
+                    )
+                },
+                contentDescription = "일출 기상 켜기/끄기"
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -230,7 +242,7 @@ fun ScheduleSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "기상 시각 알람 벨소리",
+                        text = "알람 벨소리",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.ink
@@ -250,15 +262,6 @@ fun ScheduleSection(
                     icon = Icons.Rounded.MusicNote
                 )
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "기상 전부터 스톤 무드등만 0% → 100% 따뜻한 아침빛으로 서서히 켜지고, 기상 시각에 선택한 벨소리가 울려요.",
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                color = palette.muted
-            )
 
             if (state.isAlarmRinging) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -292,23 +295,6 @@ fun ScheduleSection(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            PillActionButton(
-                text = if (state.alarmEnabled) "일출 기상 예약 취소 ($wakeTimeText)" else "일출 기상 예약 켜기",
-                onClick = {
-                    onUpdateAlarm(
-                        !state.alarmEnabled,
-                        state.alarmHour,
-                        state.alarmMinute,
-                        rampSeconds,
-                        state.alarmTargetBrightness,
-                        state.alarmRingtoneUri
-                    )
-                },
-                filled = false
-            )
         }
     }
 
@@ -347,6 +333,51 @@ fun ScheduleSection(
                     Text("취소", color = palette.muted)
                 }
             }
+        )
+    }
+}
+
+/** Crisp card head: title + one inline live status line on the left, independent ON/OFF switch on the right. */
+@Composable
+private fun TimerCardHeader(
+    title: String,
+    status: String,
+    active: Boolean,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    contentDescription: String
+) {
+    val palette = LocalStonePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.ink,
+                maxLines = 1
+            )
+            Text(
+                text = status,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                color = if (active) Color(0xFF3D4A35) else palette.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        BrassPillSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            contentDescription = contentDescription
         )
     }
 }

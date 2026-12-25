@@ -1,10 +1,13 @@
 package com.pantech.stonemanager.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,7 +38,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NightsStay
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
@@ -48,6 +50,7 @@ import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,10 +63,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +79,7 @@ import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.ui.components.BrassPillSwitch
+import com.pantech.stonemanager.ui.components.MediaTransportRow
 import com.pantech.stonemanager.ui.components.PhoneBatteryState
 import com.pantech.stonemanager.ui.components.TactileKnobSlider
 import com.pantech.stonemanager.ui.components.rememberPhoneBatteryState
@@ -98,8 +104,9 @@ private enum class StoneTab(
 private val ShellMaxWidth = 520.dp
 
 /**
- * STONE Manager v2.1.1 — the hanji-paper 4-tab UI (홈 · 조명 · 타이머 · 설정): a minimal top header
- * (STONE + status dot, a ↻ reconnect icon only while disconnected, and the Power button), brass-knob
+ * STONE Manager v2.2.0 — the hanji-paper 4-tab UI (홈 · 조명 · 타이머 · 설정): a one-row top header
+ * (serif SKY STONE left, ● status + a ↻ reconnect icon only while offline on the right), the real
+ * STONE photo tap to toggle the mood light, a slim mini media transport bar beneath it, brass-knob
  * sliders, a live HSV wheel with the hardware lighting effects on 조명, and a quiet 설정 tab.
  *
  * Everything underneath is unchanged: StoneBluetoothClient, StoneNfcHandler, StoneService and the
@@ -159,8 +166,7 @@ fun StoneApp(
                     TopHeaderBar(
                         state = state,
                         onReconnect = { manager.autoConnectLastOrPaired() },
-                        onDismissError = { manager.clearError() },
-                        onTogglePower = { manager.setLampPower(!state.lampOn) }
+                        onDismissError = { manager.clearError() }
                     )
 
                     HorizontalPager(
@@ -174,6 +180,10 @@ fun StoneApp(
                             StoneTab.HOME -> HomeTab(
                                 state = state,
                                 phoneBattery = phoneBattery,
+                                onToggleLamp = { manager.setLampPower(!manager.state.value.lampOn) },
+                                onMediaPrevious = { manager.mediaPrevious() },
+                                onMediaPlayPause = { manager.mediaTogglePlayPause() },
+                                onMediaNext = { manager.mediaNext() },
                                 onBrightnessChange = { value, finished ->
                                     if (!finished) {
                                         manager.setLampBrightness(value, commitToDevice = false)
@@ -287,8 +297,7 @@ private fun TabPageColumn(content: @Composable () -> Unit) {
 private fun TopHeaderBar(
     state: StoneUiState,
     onReconnect: () -> Unit,
-    onDismissError: () -> Unit,
-    onTogglePower: () -> Unit
+    onDismissError: () -> Unit
 ) {
     val palette = LocalStonePalette.current
     val statusDotColor = when (state.connectionStatus) {
@@ -319,21 +328,26 @@ private fun TopHeaderBar(
             .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // v2.2.0 — one clean row: SKY STONE on the left, ● status (+ ↻ while offline) on the right.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "STONE",
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.5.sp,
-                    color = palette.ink,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "SKY STONE",
+                fontFamily = FontFamily.Serif,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 2.2.sp,
+                color = palette.ink,
+                maxLines = 1,
+                softWrap = false
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -346,29 +360,20 @@ private fun TopHeaderBar(
                     )
                     Text(
                         text = statusLabel,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (state.connectionStatus == ConnectionStatus.CONNECTED) {
                             FontWeight.SemiBold
                         } else {
-                            FontWeight.Normal
+                            FontWeight.Medium
                         },
                         color = statusLabelColor,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 if (showReconnect) {
                     ReconnectButton(onClick = onReconnect)
                 }
-                PowerButton(
-                    isOn = state.lampOn,
-                    onClick = onTogglePower
-                )
             }
         }
 
@@ -383,10 +388,10 @@ private fun ReconnectButton(onClick: () -> Unit) {
     val palette = LocalStonePalette.current
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(30.dp)
             .clip(CircleShape)
             .background(palette.card)
-            .border(1.3.dp, palette.ink.copy(alpha = 0.28f), CircleShape)
+            .border(1.2.dp, palette.ink.copy(alpha = 0.24f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -394,31 +399,7 @@ private fun ReconnectButton(onClick: () -> Unit) {
             imageVector = Icons.Rounded.Refresh,
             contentDescription = "다시 연결",
             tint = palette.ink,
-            modifier = Modifier.size(17.dp)
-        )
-    }
-}
-
-@Composable
-private fun PowerButton(
-    isOn: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = LocalStonePalette.current
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (isOn) palette.ink else palette.card)
-            .border(1.3.dp, if (isOn) palette.ink else palette.ink.copy(alpha = 0.28f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.PowerSettingsNew,
-            contentDescription = if (isOn) "무드등 끄기" else "무드등 켜기",
-            tint = if (isOn) Color(0xFFF4D899) else palette.muted,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(15.dp)
         )
     }
 }
@@ -537,6 +518,10 @@ private fun BottomTabBar(
 private fun HomeTab(
     state: StoneUiState,
     phoneBattery: PhoneBatteryState,
+    onToggleLamp: () -> Unit,
+    onMediaPrevious: () -> Unit,
+    onMediaPlayPause: () -> Unit,
+    onMediaNext: () -> Unit,
     onBrightnessChange: (Int, Boolean) -> Unit,
     onVolumeChange: (Int, Boolean) -> Unit,
     onSleepToggle: (Boolean) -> Unit,
@@ -544,7 +529,14 @@ private fun HomeTab(
     onOpenTimers: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalStonePalette.current
+    val haptic = LocalHapticFeedback.current
+    val photoInteraction = remember { MutableInteractionSource() }
+    // Smooth photo fade / saturation and lamp glow when the lamp is toggled from the photo itself.
+    val lit by animateFloatAsState(
+        targetValue = if (state.lampOn) 1f else 0f,
+        animationSpec = tween(durationMillis = 450),
+        label = "stone_photo_lit"
+    )
 
     Column(
         modifier = modifier
@@ -567,7 +559,7 @@ private fun HomeTab(
                 val stageHeight = imageHeight + 34.dp + 22.dp
                 Box(modifier = Modifier.size(stageWidth, stageHeight)) {
                     val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
-                    // Lamp glow under the stone
+                    // Lamp glow under the stone (fades in/out with `lit`)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -575,40 +567,42 @@ private fun HomeTab(
                             .size(width = stageWidth * 0.79f, height = 110.dp)
                             .background(
                                 brush = Brush.radialGradient(
-                                    colors = if (state.lampOn) {
-                                        listOf(
-                                            lampColor.copy(alpha = 0.50f),
-                                            lampColor.copy(alpha = 0.13f),
-                                            Color.Transparent
-                                        )
-                                    } else {
-                                        listOf(
-                                            lampColor.copy(alpha = 0.04f),
-                                            lampColor.copy(alpha = 0.01f),
-                                            Color.Transparent
-                                        )
-                                    }
+                                    colors = listOf(
+                                        lampColor.copy(alpha = 0.04f + 0.46f * lit),
+                                        lampColor.copy(alpha = 0.01f + 0.12f * lit),
+                                        Color.Transparent
+                                    )
                                 ),
                                 shape = CircleShape
                             )
                     )
-                    // Real SL-100 photo
+                    // Real SL-100 photo — tap toggles the mood light ON/OFF (v2.2.0)
                     Image(
                         painter = painterResource(R.drawable.stone_speaker),
-                        contentDescription = "팬택 스카이 스톤 SL-100",
-                        contentScale = ContentScale.Fit,
-                        colorFilter = if (state.lampOn) {
-                            null
+                        contentDescription = if (state.lampOn) {
+                            "스톤 무드등 켜짐 · 눌러서 끄기"
                         } else {
-                            ColorFilter.colorMatrix(
-                                ColorMatrix().apply { setToSaturation(0.55f) }
-                            )
+                            "스톤 무드등 꺼짐 · 눌러서 켜기"
                         },
+                        contentScale = ContentScale.Fit,
+                        colorFilter = ColorFilter.colorMatrix(
+                            ColorMatrix().apply { setToSaturation(0.55f + 0.45f * lit) }
+                        ),
                         modifier = Modifier
                             .align(Alignment.Center)
                             .fillMaxWidth()
                             .padding(top = 34.dp, bottom = 22.dp)
-                            .alpha(if (state.lampOn) 1f else 0.62f)
+                            .clickable(
+                                interactionSource = photoInteraction,
+                                indication = null,
+                                onClickLabel = if (state.lampOn) "무드등 끄기" else "무드등 켜기",
+                                role = Role.Button,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onToggleLamp()
+                                }
+                            )
+                            .alpha(0.62f + 0.38f * lit)
                     )
                     // Wireless-charging capsule. It is an absolute overlay inside the photo Box and
                     // only composed while the phone charges on a wireless pad, so showing or
@@ -623,25 +617,14 @@ private fun HomeTab(
                     }
                 }
             }
-            Text(
-                text = "SKY STONE",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
-                color = palette.ink,
-                maxLines = 1
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = if (state.lampOn) {
-                    "${state.lampPattern.labelKo} · 밝기 ${state.lampBrightness}%"
-                } else {
-                    "무드등 꺼짐"
-                },
-                fontSize = 12.5.sp,
-                fontStyle = FontStyle.Italic,
-                color = palette.muted,
-                maxLines = 1
+            Spacer(modifier = Modifier.height(2.dp))
+            // v2.2.0 — sleek mini media transport bar in the spot of the old caption
+            MediaTransportRow(
+                isPlaying = state.isMusicPlaying,
+                onPrevious = onMediaPrevious,
+                onPlayPause = onMediaPlayPause,
+                onNext = onMediaNext,
+                compact = true
             )
         }
 
