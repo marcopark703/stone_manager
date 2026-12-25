@@ -13,14 +13,13 @@ import com.pantech.stonemanager.nfc.StoneNfcHandler
 
 data class PermissionSnapshot(
     val bluetoothGranted: Boolean,
-    val recordAudioGranted: Boolean,
     val notificationsGranted: Boolean,
     val exactAlarmGranted: Boolean,
     val nfcAvailable: Boolean,
     val nfcEnabled: Boolean
 ) {
     val allCriticalGranted: Boolean
-        get() = bluetoothGranted && recordAudioGranted && notificationsGranted && exactAlarmGranted
+        get() = bluetoothGranted && notificationsGranted && exactAlarmGranted
 }
 
 object StonePermissions {
@@ -33,7 +32,6 @@ object StonePermissions {
             add(Manifest.permission.BLUETOOTH)
             add(Manifest.permission.BLUETOOTH_ADMIN)
         }
-        add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -56,7 +54,6 @@ object StonePermissions {
         } else {
             has(context, Manifest.permission.BLUETOOTH)
         }
-        val audioOk = has(context, Manifest.permission.RECORD_AUDIO)
         val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             has(context, Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -65,7 +62,6 @@ object StonePermissions {
         val alarmOk = StoneAlarmScheduler.canScheduleExactAlarms(context)
         return PermissionSnapshot(
             bluetoothGranted = btOk,
-            recordAudioGranted = audioOk,
             notificationsGranted = notifOk,
             exactAlarmGranted = alarmOk,
             nfcAvailable = StoneNfcHandler.isNfcAvailable(context),

@@ -30,7 +30,8 @@ class StoneAlarmReceiver : BroadcastReceiver() {
                             StoneAlarmScheduler.scheduleWakeAlarm(
                                 context,
                                 settings.alarmHour,
-                                settings.alarmMinute
+                                settings.alarmMinute,
+                                StoneAlarmScheduler.leadMinutesFor(settings.alarmFadeSeconds)
                             )
                         }
                     } finally {

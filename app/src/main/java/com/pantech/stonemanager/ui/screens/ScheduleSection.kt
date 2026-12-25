@@ -15,27 +15,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.NightsStay
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -53,20 +39,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.permissions.StonePermissions
+import com.pantech.stonemanager.ui.components.CardLabel
+import com.pantech.stonemanager.ui.components.ChipButton
 import com.pantech.stonemanager.ui.components.GlassCard
 import com.pantech.stonemanager.ui.components.PermissionWarningBanner
-import com.pantech.stonemanager.ui.components.SectionHeader
-import com.pantech.stonemanager.ui.components.TactilePillSlider
+import com.pantech.stonemanager.ui.components.PillActionButton
+import com.pantech.stonemanager.ui.components.SoftButton
+import com.pantech.stonemanager.ui.components.TintedButton
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
 
-private val SLEEP_PRESETS = listOf(15, 30, 45, 60, 90)
+private val SLEEP_PRESETS = listOf(15, 30, 45, 60)
+private val WAKE_RAMPS = listOf(5, 10, 15)
 
+/**
+ * 타이머 tab (web `pane-timer`): independent 수면 디밍 and 일출 기상 sections that drive the STONE
+ * lamp's hardware brightness only — no phone-screen dimming overlay. The two timers are fully
+ * independent and both may be armed at the same time (the sleep coroutine and the AlarmManager
+ * wake alarm do not cancel each other).
+ *
+ * The phone alarm ringtone picker from the native app is preserved: the selected alarm sound is
+ * shown by its readable title and changed through `onPickRingtone` (TYPE_ALARM).
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleSection(
@@ -74,7 +73,6 @@ fun ScheduleSection(
     permissions: PermissionSnapshot,
     onUpdateAlarm: (enabled: Boolean, hour: Int, minute: Int, fadeSec: Int, targetBrightness: Int, ringtoneUri: String) -> Unit,
     onPickRingtone: () -> Unit,
-    onTestAlarm: () -> Unit,
     onDismissAlarm: () -> Unit,
     onUpdateSleepConfig: (minutes: Int, fadeSeconds: Int, autoDisconnect: Boolean) -> Unit,
     onStartSleep: () -> Unit,
@@ -85,25 +83,27 @@ fun ScheduleSection(
     val context = LocalContext.current
     var showTimePicker by remember { mutableStateOf(false) }
 
-    val ringtoneLabel = remember(state.alarmRingtoneUri) {
-        if (state.alarmRingtoneUri.isBlank()) {
-            "기본 알람 사운드"
-        } else {
-            runCatching {
-                RingtoneManager.getRingtone(context, Uri.parse(state.alarmRingtoneUri))
-                    ?.getTitle(context)
-            }.getOrNull() ?: "사용자 지정 알람음"
-        }
+    val sleep = state.sleepTimer
+    val sleepLeftMin = if (sleep.isActive) {
+        ceil(sleep.remainingSeconds / 60.0).toInt().coerceAtLeast(1)
+    } else {
+        0
     }
 
-    val nextTriggerText = remember(state.nextAlarmTriggerMs, state.alarmEnabled) {
-        val ms = state.nextAlarmTriggerMs
-        if (!state.alarmEnabled || ms == null) {
-            "예약 꺼짐"
-        } else {
-            val fmt = SimpleDateFormat("M/d (E) HH:mm", Locale.KOREAN)
-            "다음 알람: ${fmt.format(Date(ms))}"
-        }
+    val rampMinutes = WAKE_RAMPS.minByOrNull { abs(it * 60 - state.alarmFadeSeconds) } ?: 10
+    val rampSeconds = rampMinutes * 60
+    val wakeTimeText = "%02d:%02d".format(state.alarmHour, state.alarmMinute)
+
+    val ringtoneLabel = remember(state.alarmRingtoneUri) {
+        val resolved = runCatching {
+            val uri: Uri? = if (state.alarmRingtoneUri.isBlank()) {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            } else {
+                Uri.parse(state.alarmRingtoneUri)
+            }
+            if (uri != null) RingtoneManager.getRingtone(context, uri)?.getTitle(context) else null
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        resolved ?: if (state.alarmRingtoneUri.isBlank()) "기본 알람 사운드" else "사용자 지정 알람음"
     }
 
     Column(
@@ -119,401 +119,196 @@ fun ScheduleSection(
             )
         }
 
-        if (state.isAlarmRinging) {
-            GlassCard(elevated = true) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "기상 알람 울리는 중",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.accentAmber
-                        )
-                        Text(
-                            text = "무드등 서서히 점등 & 알람 사운드 재생 중",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                    Button(
-                        onClick = onDismissAlarm,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentRed,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("알람 끄기", fontWeight = FontWeight.SemiBold)
-                    }
+        // ── 수면 디밍 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "🌙 수면 디밍", trailing = "스톤 조명만 서서히 소등")
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SLEEP_PRESETS.forEach { presetMin ->
+                    ChipButton(
+                        label = "${presetMin}분",
+                        selected = state.sleepMinutes == presetMin,
+                        onClick = {
+                            onUpdateSleepConfig(presetMin, state.sleepFadeSeconds, state.sleepAutoDisconnect)
+                        }
+                    )
                 }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "이 기기 화면은 그대로 두고, 실제 스톤 무드등만 호박빛 → 딥레드 → 꺼짐 순서로 내려가요.",
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = palette.muted
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            PillActionButton(
+                text = if (sleep.isActive) "수면 디밍 중지 ($sleepLeftMin분 남음)" else "수면 디밍 시작",
+                onClick = { if (sleep.isActive) onCancelSleep() else onStartSleep() },
+                filled = true
+            )
         }
 
-        // Wake Alarm Card
-        GlassCard {
+        // ── 일출 기상 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "🌅 일출 기상", trailing = "스톤 조명만 서서히 점등")
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.accentAmber.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Alarm,
-                            contentDescription = null,
-                            tint = palette.accentAmber
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "자체 기상 알람",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = nextTriggerText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Switch(
-                    checked = state.alarmEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdateAlarm(
-                            enabled,
-                            state.alarmHour,
-                            state.alarmMinute,
-                            state.alarmFadeSeconds,
-                            state.alarmTargetBrightness,
-                            state.alarmRingtoneUri
-                        )
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accentAmber
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Large Apple-style clickable time readout
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.sliderTrack)
-                    .border(1.dp, palette.hairlineBorder, RoundedCornerShape(18.dp))
-                    .clickable { showTimePicker = true }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = if (state.alarmHour < 12) "오전" else "오후",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textSecondary
-                    )
-                    val displayHour = when {
-                        state.alarmHour == 0 -> 12
-                        state.alarmHour > 12 -> state.alarmHour - 12
-                        else -> state.alarmHour
-                    }
-                    Text(
-                        text = "%d:%02d".format(displayHour, state.alarmMinute),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = palette.textPrimary
-                    )
-                }
                 Text(
-                    text = "시각 변경",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accentBlue
+                    text = "기상 시각",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
                 )
+                val fieldShape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .clip(fieldShape)
+                        .background(palette.paper)
+                        .border(1.dp, palette.ink.copy(alpha = 0.28f), fieldShape)
+                        .clickable { showTimePicker = true }
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = wakeTimeText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            TactilePillSlider(
-                value = state.alarmFadeSeconds,
-                range = 5..120,
-                label = "서서히 점등 시간 (선라이즈)",
-                valueText = "${state.alarmFadeSeconds}초",
-                icon = Icons.Rounded.Timer,
-                accentColor = palette.accentAmber,
-                onValueChange = {
-                    onUpdateAlarm(
-                        state.alarmEnabled,
-                        state.alarmHour,
-                        state.alarmMinute,
-                        it,
-                        state.alarmTargetBrightness,
-                        state.alarmRingtoneUri
-                    )
-                },
-                onValueChangeFinished = {
-                    onUpdateAlarm(
-                        state.alarmEnabled,
-                        state.alarmHour,
-                        state.alarmMinute,
-                        it,
-                        state.alarmTargetBrightness,
-                        state.alarmRingtoneUri
-                    )
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            TactilePillSlider(
-                value = state.alarmTargetBrightness,
-                range = 20..100,
-                label = "목표 무드등 밝기",
-                valueText = "${state.alarmTargetBrightness}%",
-                icon = Icons.Rounded.Lightbulb,
-                accentColor = palette.accentAmber,
-                onValueChange = {
-                    onUpdateAlarm(
-                        state.alarmEnabled,
-                        state.alarmHour,
-                        state.alarmMinute,
-                        state.alarmFadeSeconds,
-                        it,
-                        state.alarmRingtoneUri
-                    )
-                },
-                onValueChangeFinished = {
-                    onUpdateAlarm(
-                        state.alarmEnabled,
-                        state.alarmHour,
-                        state.alarmMinute,
-                        state.alarmFadeSeconds,
-                        it,
-                        state.alarmRingtoneUri
-                    )
-                }
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = palette.divider)
             Spacer(modifier = Modifier.height(12.dp))
 
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                WAKE_RAMPS.forEach { minutes ->
+                    ChipButton(
+                        label = "${minutes}분 전",
+                        selected = rampMinutes == minutes,
+                        onClick = {
+                            onUpdateAlarm(
+                                state.alarmEnabled,
+                                state.alarmHour,
+                                state.alarmMinute,
+                                minutes * 60,
+                                state.alarmTargetBrightness,
+                                state.alarmRingtoneUri
+                            )
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Phone alarm ringtone picker (kept from the native app)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onPickRingtone,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "기상 시각 알람 벨소리",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = ringtoneLabel,
+                        fontSize = 11.5.sp,
+                        color = palette.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                OutlinedButton(
-                    onClick = onTestAlarm,
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("테스트")
-                }
-            }
-        }
-
-        // Sleep Timer Card
-        GlassCard {
-            val sleep = state.sleepTimer
-            SectionHeader(
-                title = "취침 예약 타이머",
-                subtitle = "종료 전 스톤 볼륨·무드등 밝기를 부드럽게 페이드아웃 후 소등",
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.NightsStay,
-                        contentDescription = null,
-                        tint = palette.accentBlue
-                    )
-                }
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (sleep.isActive) {
-                val mins = sleep.remainingSeconds / 60
-                val secs = sleep.remainingSeconds % 60
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(palette.accentBlue.copy(alpha = 0.14f))
-                        .border(1.dp, palette.accentBlue.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = if (sleep.isFadingOut) "페이드아웃 진행 중" else "취침 타이머 작동 중",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.accentBlue
-                        )
-                        Text(
-                            text = "%02d:%02d 남음".format(mins, secs),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = palette.textPrimary
-                        )
-                    }
-                    Button(
-                        onClick = onCancelSleep,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentRed,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("취소")
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SLEEP_PRESETS.forEach { presetMin ->
-                    val selected = state.sleepMinutes == presetMin
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (selected) palette.accentBlue.copy(alpha = 0.22f)
-                                else palette.sliderTrack
-                            )
-                            .border(
-                                1.dp,
-                                if (selected) palette.accentBlue.copy(alpha = 0.7f) else palette.hairlineBorder,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                onUpdateSleepConfig(
-                                    presetMin,
-                                    state.sleepFadeSeconds,
-                                    state.sleepAutoDisconnect
-                                )
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            text = "${presetMin}분",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) palette.textPrimary else palette.textSecondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            TactilePillSlider(
-                value = state.sleepFadeSeconds,
-                range = 5..60,
-                label = "종료 전 페이드아웃",
-                valueText = "${state.sleepFadeSeconds}초",
-                icon = Icons.Rounded.Timer,
-                accentColor = palette.accentBlue,
-                onValueChange = {
-                    onUpdateSleepConfig(state.sleepMinutes, it, state.sleepAutoDisconnect)
-                },
-                onValueChangeFinished = {
-                    onUpdateSleepConfig(state.sleepMinutes, it, state.sleepAutoDisconnect)
-                }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "소등 후 블루투스 연결 자동 종료",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "무드등 Off 및 볼륨 0 페이드 후 SPP 세션 해제",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary
-                    )
-                }
-                Switch(
-                    checked = state.sleepAutoDisconnect,
-                    onCheckedChange = {
-                        onUpdateSleepConfig(state.sleepMinutes, state.sleepFadeSeconds, it)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accentBlue
-                    )
+                SoftButton(
+                    text = "변경",
+                    onClick = onPickRingtone,
+                    icon = Icons.Rounded.MusicNote
                 )
             }
 
-            if (!sleep.isActive) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Button(
-                    onClick = onStartSleep,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accentBlue,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "기상 전부터 스톤 무드등만 0% → 100% 따뜻한 아침빛으로 서서히 켜지고, 기상 시각에 선택한 벨소리가 울려요.",
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = palette.muted
+            )
+
+            if (state.isAlarmRinging) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bad.copy(alpha = 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "일출 기상 진행 중",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.bad
+                        )
+                        Text(
+                            text = "밝기 ${state.lampBrightness}%",
+                            fontSize = 11.5.sp,
+                            color = palette.muted
+                        )
+                    }
+                    TintedButton(
+                        text = "알람 끄기",
+                        onClick = onDismissAlarm,
+                        tint = palette.bad,
+                        filled = true
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("${state.sleepMinutes}분 취침 타이머 시작", fontWeight = FontWeight.SemiBold)
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            PillActionButton(
+                text = if (state.alarmEnabled) "일출 기상 예약 취소 ($wakeTimeText)" else "일출 기상 예약 켜기",
+                onClick = {
+                    onUpdateAlarm(
+                        !state.alarmEnabled,
+                        state.alarmHour,
+                        state.alarmMinute,
+                        rampSeconds,
+                        state.alarmTargetBrightness,
+                        state.alarmRingtoneUri
+                    )
+                },
+                filled = false
+            )
         }
     }
 
@@ -521,12 +316,12 @@ fun ScheduleSection(
         val pickerState = rememberTimePickerState(
             initialHour = state.alarmHour,
             initialMinute = state.alarmMinute,
-            is24Hour = false
+            is24Hour = true
         )
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
-            containerColor = palette.cardGlassElevated,
-            title = { Text("기상 알람 시각", color = palette.textPrimary) },
+            containerColor = palette.card,
+            title = { Text("기상 시각", color = palette.ink) },
             text = {
                 TimePicker(state = pickerState)
             },
@@ -534,22 +329,22 @@ fun ScheduleSection(
                 TextButton(
                     onClick = {
                         onUpdateAlarm(
-                            true,
+                            state.alarmEnabled,
                             pickerState.hour,
                             pickerState.minute,
-                            state.alarmFadeSeconds,
+                            rampSeconds,
                             state.alarmTargetBrightness,
                             state.alarmRingtoneUri
                         )
                         showTimePicker = false
                     }
                 ) {
-                    Text("저장", color = palette.accentBlue)
+                    Text("저장", color = palette.sage)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showTimePicker = false }) {
-                    Text("취소", color = palette.textSecondary)
+                    Text("취소", color = palette.muted)
                 }
             }
         )

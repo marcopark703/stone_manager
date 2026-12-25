@@ -1,19 +1,13 @@
 package com.pantech.stonemanager.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,126 +19,130 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.BatteryFull
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Nfc
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowSizeClass
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pantech.stonemanager.R
 import com.pantech.stonemanager.StoneManager
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
-import com.pantech.stonemanager.data.AudioOutputMode
 import com.pantech.stonemanager.permissions.PermissionSnapshot
-import com.pantech.stonemanager.protocol.StonePowerState
+import com.pantech.stonemanager.ui.components.BrassPillSwitch
 import com.pantech.stonemanager.ui.components.DeviceConnectionSheet
-import com.pantech.stonemanager.ui.components.GlassCard
-import com.pantech.stonemanager.ui.components.StoneOrbPreview
-import com.pantech.stonemanager.ui.components.TactilePillSlider
+import com.pantech.stonemanager.ui.components.PhoneBatteryState
+import com.pantech.stonemanager.ui.components.TactileKnobSlider
+import com.pantech.stonemanager.ui.components.rememberPhoneBatteryState
 import com.pantech.stonemanager.ui.screens.DiagnosticsAndNfcSection
 import com.pantech.stonemanager.ui.screens.MoodLampSection
 import com.pantech.stonemanager.ui.screens.ScheduleSection
-import com.pantech.stonemanager.ui.screens.MusicMoodSection
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
 import com.pantech.stonemanager.ui.theme.StoneTheme
+import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 private enum class StoneTab(
-    val title: String,
+    val label: String,
     val icon: ImageVector
 ) {
-    MOOD("무드등", Icons.Rounded.Lightbulb),
-    MUSIC("음악 무드", Icons.Rounded.GraphicEq),
-    SCHEDULE("알람 · 취침", Icons.Rounded.Alarm),
-    DIAGNOSTICS("NFC · 진단", Icons.Rounded.Nfc)
+    CONTROL("제어", Icons.Rounded.Tune),
+    AMBIENT("조명", Icons.Rounded.Lightbulb),
+    TIMER("타이머", Icons.Rounded.Timer),
+    DEVICE("기기", Icons.Rounded.Speaker)
 }
 
+private val ShellMaxWidth = 520.dp
+
+/**
+ * STONE Manager v2.1.0 — the final web app (`novabossa/stone/index.html`, v1.5) ported onto the
+ * native app: paper palette, 4 fixed bottom tabs (제어 · 조명 · 타이머 · 기기), brass-knob sliders,
+ * a live HSV wheel, and the APK-only wireless-charging capsule on the STONE photo.
+ *
+ * Everything underneath is unchanged: StoneBluetoothClient, StoneNfcHandler, StoneService and the
+ * AlarmManager wake alarm stay wired exactly as before.
+ */
 @Composable
 fun StoneApp(
     manager: StoneManager,
     windowSizeClass: WindowSizeClass,
     permissions: PermissionSnapshot,
     onRequestPermissions: () -> Unit,
-    onPickRingtone: () -> Unit
+    onPickRingtone: () -> Unit,
+    onUserDisconnect: () -> Unit = { manager.disconnect() }
 ) {
     val state by manager.state.collectAsState()
-    var selectedTab by rememberSaveable { mutableStateOf(StoneTab.MOOD) }
+    val phoneBattery = rememberPhoneBatteryState()
+    // The pager owns the selected tab, so a swipe and a bottom-tab tap always agree.
+    val pagerState = rememberPagerState(pageCount = { StoneTab.entries.size })
+    val scope = rememberCoroutineScope()
     var showConnectionSheet by rememberSaveable { mutableStateOf(false) }
 
     StoneTheme(themePreference = state.themePreference) {
         val palette = LocalStonePalette.current
-        val visRunning = state.visualizer.isRunning
-
-        val activeRed = if (visRunning) state.visualizer.currentRed else state.lampRed
-        val activeGreen = if (visRunning) state.visualizer.currentGreen else state.lampGreen
-        val activeBlue = if (visRunning) state.visualizer.currentBlue else state.lampBlue
-        val activeBrightness = if (visRunning) state.visualizer.currentBrightness else state.lampBrightness
-        val isLit = state.lampOn || visRunning
-
-        val ambientColorTarget = if (isLit) {
-            Color(activeRed, activeGreen, activeBlue).copy(
-                alpha = ((activeBrightness / 100f) * if (palette.isDark) 0.28f else 0.16f).coerceIn(0.05f, 0.30f)
-            )
-        } else {
-            palette.accentBlue.copy(alpha = if (palette.isDark) 0.08f else 0.05f)
-        }
-        val ambientColor by animateColorAsState(
-            targetValue = ambientColorTarget,
-            animationSpec = spring(stiffness = Spring.StiffnessLow),
-            label = "ambient_glow"
-        )
-
-        val isTwoPane = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
+        val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.canvas)
+                .background(palette.paper)
         ) {
-            // Subtle Apple-style ambient radial glow matching Stone's live lamp color
+            // Soft lamp wash behind the top of the page, like the web body radial-gradient.
             Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
+                drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(ambientColor, Color.Transparent),
-                        center = Offset(
-                            x = if (isTwoPane) size.width * 0.24f else size.width * 0.5f,
-                            y = size.height * 0.18f
+                        colors = listOf(
+                            lampColor.copy(alpha = if (state.lampOn) 0.14f else 0.05f),
+                            Color.Transparent
                         ),
-                        radius = size.maxDimension * 0.72f
+                        center = Offset(size.width * 0.5f, size.height * 0.08f),
+                        radius = size.width * 0.95f
                     )
                 )
             }
@@ -153,48 +151,117 @@ fun StoneApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = if (isTwoPane) 24.dp else 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                TopHeaderBar(
-                    state = state,
-                    permissions = permissions,
-                    onOpenConnectionSheet = { showConnectionSheet = true },
-                    onDismissError = { manager.clearError() }
-                )
-
-                if (isTwoPane) {
-                    TwoPaneContent(
+                // Centred 520dp shell (matches the web .shell max-width)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .align(Alignment.CenterHorizontally)
+                        .widthIn(max = ShellMaxWidth)
+                        .fillMaxWidth()
+                ) {
+                    TopHeaderBar(
                         state = state,
-                        permissions = permissions,
-                        selectedTab = selectedTab,
-                        activeRed = activeRed,
-                        activeGreen = activeGreen,
-                        activeBlue = activeBlue,
-                        activeBrightness = activeBrightness,
-                        isLit = isLit,
-                        onSelectTab = { selectedTab = it },
                         onOpenConnectionSheet = { showConnectionSheet = true },
-                        onRequestPermissions = onRequestPermissions,
-                        onPickRingtone = onPickRingtone,
-                        manager = manager
+                        onDismissError = { manager.clearError() },
+                        onTogglePower = { manager.setLampPower(!state.lampOn) }
                     )
-                } else {
-                    CompactContent(
-                        state = state,
-                        permissions = permissions,
-                        selectedTab = selectedTab,
-                        activeRed = activeRed,
-                        activeGreen = activeGreen,
-                        activeBlue = activeBlue,
-                        activeBrightness = activeBrightness,
-                        isLit = isLit,
-                        onSelectTab = { selectedTab = it },
-                        onRequestPermissions = onRequestPermissions,
-                        onPickRingtone = onPickRingtone,
-                        manager = manager
-                    )
+
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        key = { page -> StoneTab.entries[page].name }
+                    ) { page ->
+                        when (StoneTab.entries[page]) {
+                            StoneTab.CONTROL -> HomeTab(
+                                state = state,
+                                phoneBattery = phoneBattery,
+                                onBrightnessChange = { value, finished ->
+                                    if (!finished) {
+                                        manager.setLampBrightness(value, commitToDevice = false)
+                                    } else if (!manager.state.value.lampOn) {
+                                        // Like the web app: touching the brightness slider wakes the lamp.
+                                        manager.setLampBrightness(value, commitToDevice = false)
+                                        manager.setLampPower(true)
+                                    } else {
+                                        manager.setLampBrightness(value, commitToDevice = true)
+                                    }
+                                },
+                                onVolumeChange = { value, finished ->
+                                    manager.setVolume(value, commitToDevice = finished)
+                                },
+                                onSleepToggle = { on ->
+                                    if (on) manager.startSleepTimer() else manager.cancelSleepTimer()
+                                },
+                                onWakeToggle = { on ->
+                                    val cur = manager.state.value
+                                    manager.updateAlarmConfig(
+                                        enabled = on,
+                                        hour = cur.alarmHour,
+                                        minute = cur.alarmMinute,
+                                        fadeSeconds = cur.alarmFadeSeconds,
+                                        targetBrightness = cur.alarmTargetBrightness,
+                                        ringtoneUri = cur.alarmRingtoneUri
+                                    )
+                                },
+                                onOpenTimers = {
+                                    scope.launch { pagerState.animateScrollToPage(StoneTab.TIMER.ordinal) }
+                                }
+                            )
+
+                            StoneTab.AMBIENT -> TabPageColumn {
+                                MoodLampSection(
+                                    state = state,
+                                    onPatternSelect = { manager.setLampPattern(it) },
+                                    onColorChange = { r, g, b, commit ->
+                                        manager.setLampColor(r, g, b, forceImmediate = commit)
+                                    }
+                                )
+                            }
+
+                            StoneTab.TIMER -> TabPageColumn {
+                                ScheduleSection(
+                                    state = state,
+                                    permissions = permissions,
+                                    onUpdateAlarm = { enabled, hour, minute, fadeSec, targetBright, uri ->
+                                        manager.updateAlarmConfig(enabled, hour, minute, fadeSec, targetBright, uri)
+                                    },
+                                    onPickRingtone = onPickRingtone,
+                                    onDismissAlarm = { manager.dismissAlarm() },
+                                    onUpdateSleepConfig = { mins, fadeSec, autoDisconnect ->
+                                        manager.updateSleepConfig(mins, fadeSec, autoDisconnect)
+                                    },
+                                    onStartSleep = { manager.startSleepTimer() },
+                                    onCancelSleep = { manager.cancelSleepTimer() }
+                                )
+                            }
+
+                            StoneTab.DEVICE -> TabPageColumn {
+                                DiagnosticsAndNfcSection(
+                                    state = state,
+                                    phoneBattery = phoneBattery,
+                                    onUpdateNfcConfig = { enabled, light, sound ->
+                                        manager.updateNfcConfig(enabled, light, sound)
+                                    },
+                                    onTestWelcome = { manager.testWelcomeEffect(it) },
+                                    onTestAlert = { manager.testAlertEffect(it) },
+                                    onRefreshTelemetry = { manager.refreshStatus() },
+                                    onOpenConnection = { showConnectionSheet = true },
+                                    onDisconnect = onUserDisconnect
+                                )
+                            }
+                        }
+                    }
                 }
+
+                BottomTabBar(
+                    selectedIndex = pagerState.currentPage,
+                    onSelect = { index ->
+                        scope.launch { pagerState.animateScrollToPage(index) }
+                    }
+                )
             }
 
             if (showConnectionSheet) {
@@ -207,10 +274,8 @@ fun StoneApp(
                     onToggleScan = {
                         if (state.isScanning) manager.stopScan() else manager.startScan()
                     },
-                    onConnect = { address ->
-                        manager.connect(address)
-                    },
-                    onDisconnect = { manager.disconnect() },
+                    onConnect = { address -> manager.connect(address) },
+                    onDisconnect = onUserDisconnect,
                     onUpdateAudioOutputMode = { mode -> manager.setAudioOutputMode(mode) },
                     onRetryA2dp = { manager.retryA2dpConnection() }
                 )
@@ -219,16 +284,47 @@ fun StoneApp(
     }
 }
 
+/** Scrollable page body shared by the 조명 / 타이머 / 기기 tabs. */
+@Composable
+private fun TabPageColumn(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun TopHeaderBar(
     state: StoneUiState,
-    permissions: PermissionSnapshot,
     onOpenConnectionSheet: () -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    onTogglePower: () -> Unit
 ) {
     val palette = LocalStonePalette.current
+    val statusDotColor = when (state.connectionStatus) {
+        ConnectionStatus.CONNECTED -> palette.ok
+        ConnectionStatus.CONNECTING -> palette.brass
+        ConnectionStatus.ERROR -> palette.bad
+        ConnectionStatus.DISCONNECTED -> palette.ink.copy(alpha = 0.28f)
+    }
+    val statusLabel = when (state.connectionStatus) {
+        ConnectionStatus.CONNECTED -> "스톤 연결됨"
+        ConnectionStatus.CONNECTING -> "스톤 연결 중..."
+        ConnectionStatus.ERROR -> "연결 오류"
+        ConnectionStatus.DISCONNECTED -> "연결 안 됨"
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -236,594 +332,489 @@ private fun TopHeaderBar(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "SKY STONE",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = when (state.connectionStatus) {
-                        ConnectionStatus.CONNECTED -> "${state.deviceName} · ${state.activeTransport.label}"
-                        ConnectionStatus.CONNECTING -> "블루투스 연결 시도 중…"
-                        ConnectionStatus.ERROR -> "연결 오류"
-                        ConnectionStatus.DISCONNECTED -> "연결되지 않음 · 탭하여 스톤 선택"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            val statusColor = when (state.connectionStatus) {
-                ConnectionStatus.CONNECTED -> palette.accentGreen
-                ConnectionStatus.CONNECTING -> palette.accentAmber
-                ConnectionStatus.ERROR -> palette.accentRed
-                ConnectionStatus.DISCONNECTED -> palette.accentBlue
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(palette.cardGlassElevated)
-                    .border(1.dp, palette.hairlineBorder, CircleShape)
-                    .clickable(onClick = onOpenConnectionSheet)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = if (state.connectionStatus == ConnectionStatus.CONNECTED) {
-                        Icons.Rounded.BluetoothConnected
-                    } else {
-                        Icons.Rounded.Bluetooth
-                    },
-                    contentDescription = "연결 설정",
-                    tint = statusColor,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = when (state.connectionStatus) {
-                        ConnectionStatus.CONNECTED -> "연결됨"
-                        ConnectionStatus.CONNECTING -> "연결 중"
-                        ConnectionStatus.ERROR -> "재연결"
-                        ConnectionStatus.DISCONNECTED -> "기기 연결"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textPrimary,
+                    text = "STONE",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 2.5.sp,
+                    color = palette.ink,
                     maxLines = 1
                 )
-                if (!permissions.allCriticalGranted) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.5.dp)
                             .clip(CircleShape)
-                            .background(palette.accentAmber)
+                            .background(statusDotColor)
+                    )
+                    Text(
+                        text = statusLabel,
+                        fontSize = 11.5.sp,
+                        color = palette.muted,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ConnectPill(
+                    connectionStatus = state.connectionStatus,
+                    onClick = onOpenConnectionSheet
+                )
+                PowerButton(
+                    isOn = state.lampOn,
+                    onClick = onTogglePower
+                )
             }
         }
 
         if (state.errorMessage != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.accentRed.copy(alpha = 0.16f))
-                    .border(1.dp, palette.accentRed.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = state.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textPrimary,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                IconButton(onClick = onDismissError, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "닫기",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
+            ErrorNotice(message = state.errorMessage, onDismiss = onDismissError)
         }
     }
 }
 
 @Composable
-private fun CompactContent(
-    state: StoneUiState,
-    permissions: PermissionSnapshot,
-    selectedTab: StoneTab,
-    activeRed: Int,
-    activeGreen: Int,
-    activeBlue: Int,
-    activeBrightness: Int,
-    isLit: Boolean,
-    onSelectTab: (StoneTab) -> Unit,
-    onRequestPermissions: () -> Unit,
-    onPickRingtone: () -> Unit,
-    manager: StoneManager
+private fun ConnectPill(
+    connectionStatus: ConnectionStatus,
+    onClick: () -> Unit
 ) {
     val palette = LocalStonePalette.current
-    val lampColor = Color(activeRed, activeGreen, activeBlue)
-
-    Column(
+    val connected = connectionStatus == ConnectionStatus.CONNECTED
+    val connecting = connectionStatus == ConnectionStatus.CONNECTING
+    val shape = RoundedCornerShape(50)
+    Box(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .height(36.dp)
+            .clip(shape)
+            .background(if (connected) palette.ok.copy(alpha = 0.10f) else palette.card)
+            .border(1.dp, if (connected) palette.ok else palette.ink.copy(alpha = 0.28f), shape)
+            .clickable(enabled = !connecting, onClick = onClick)
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center
     ) {
-        // Compact Hero: Live Stone Preview + Telemetry + Volume slider
-        GlassCard(elevated = true, contentPadding = 14.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                StoneOrbPreview(
-                    lampOn = isLit,
-                    brightness = activeBrightness,
-                    pattern = state.lampPattern,
-                    red = activeRed,
-                    green = activeGreen,
-                    blue = activeBlue,
-                    size = 104.dp,
-                    onTogglePower = { manager.setLampPower(!state.lampOn) }
-                )
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatusChip(
-                            icon = if (state.powerState == StonePowerState.CHARGING) {
-                                Icons.Rounded.BatteryChargingFull
-                            } else {
-                                Icons.Rounded.BatteryFull
-                            },
-                            text = state.batteryPercentEstimate?.let { "${it}%" } ?: "--%",
-                            tint = if (state.powerState == StonePowerState.CHARGING) palette.accentGreen else palette.textSecondary
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (state.lampOn) lampColor.copy(alpha = 0.22f)
-                                    else palette.sliderTrack
-                                )
-                                .border(
-                                    1.dp,
-                                    if (state.lampOn) lampColor.copy(alpha = 0.6f) else palette.hairlineBorder,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { manager.setLampPower(!state.lampOn) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = "램프 전원",
-                                    tint = if (state.lampOn) lampColor else palette.textSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (state.lampOn) "ON" else "OFF",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = state.powerState.labelKo,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Text(
-                        text = if (state.visualizer.isRunning) {
-                            "음악 무드 연동 중 · ${state.visualizer.mood.labelKo}"
-                        } else {
-                            "${state.lampPattern.labelKo} · 밝기 ${state.lampBrightness}%"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            TactilePillSlider(
-                value = state.volume,
-                range = 0..30,
-                label = "스톤 볼륨",
-                valueText = "${state.volume} / 30",
-                icon = Icons.Rounded.VolumeUp,
-                accentColor = palette.accentBlue,
-                onValueChange = { manager.setVolume(it, commitToDevice = false) },
-                onValueChangeFinished = { manager.setVolume(it, commitToDevice = true) }
-            )
-        }
-
-        // Scrollable Apple-style pill tabs (handles Fold5 cover width cleanly)
-        TabPillStrip(
-            selectedTab = selectedTab,
-            onSelectTab = onSelectTab
+        Text(
+            text = when {
+                connected -> "연결됨"
+                connecting -> "연결 중"
+                else -> "연결하기"
+            },
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (connected) Color(0xFF365038) else palette.ink,
+            maxLines = 1,
+            softWrap = false
         )
-
-        // Active Tab Body
-        ActiveTabBody(
-            selectedTab = selectedTab,
-            state = state,
-            permissions = permissions,
-            onRequestPermissions = onRequestPermissions,
-            onPickRingtone = onPickRingtone,
-            manager = manager
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun TwoPaneContent(
-    state: StoneUiState,
-    permissions: PermissionSnapshot,
-    selectedTab: StoneTab,
-    activeRed: Int,
-    activeGreen: Int,
-    activeBlue: Int,
-    activeBrightness: Int,
-    isLit: Boolean,
-    onSelectTab: (StoneTab) -> Unit,
-    onOpenConnectionSheet: () -> Unit,
-    onRequestPermissions: () -> Unit,
-    onPickRingtone: () -> Unit,
-    manager: StoneManager
+private fun PowerButton(
+    isOn: Boolean,
+    onClick: () -> Unit
 ) {
     val palette = LocalStonePalette.current
-    val lampColor = Color(activeRed, activeGreen, activeBlue)
-
-    Row(
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(if (isOn) palette.ink else palette.card)
+            .border(1.3.dp, if (isOn) palette.ink else palette.ink.copy(alpha = 0.28f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        // Left Pane: Sculptural Stone Orb Preview, Quick Power/Telemetry, Dual Tactile Sliders
-        Column(
-            modifier = Modifier
-                .weight(0.43f)
-                .fillMaxHeight()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            GlassCard(elevated = true, contentPadding = 20.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    StoneOrbPreview(
-                        lampOn = isLit,
-                        brightness = activeBrightness,
-                        pattern = state.lampPattern,
-                        red = activeRed,
-                        green = activeGreen,
-                        blue = activeBlue,
-                        size = 196.dp,
-                        onTogglePower = { manager.setLampPower(!state.lampOn) }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatusChip(
-                            icon = if (state.powerState == StonePowerState.CHARGING) {
-                                Icons.Rounded.BatteryChargingFull
-                            } else {
-                                Icons.Rounded.BatteryFull
-                            },
-                            text = buildString {
-                                append(state.batteryPercentEstimate?.let { "$it%" } ?: "--%")
-                                append(" · ")
-                                append(state.powerState.labelKo)
-                            },
-                            tint = if (state.powerState == StonePowerState.CHARGING) palette.accentGreen else palette.textSecondary
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (state.lampOn) lampColor.copy(alpha = 0.22f)
-                                    else palette.sliderTrack
-                                )
-                                .border(
-                                    1.dp,
-                                    if (state.lampOn) lampColor.copy(alpha = 0.65f) else palette.hairlineBorder,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { manager.setLampPower(!state.lampOn) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = null,
-                                    tint = if (state.lampOn) lampColor else palette.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (state.lampOn) "무드등 ON" else "무드등 OFF",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = palette.textPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    TactilePillSlider(
-                        value = state.lampBrightness,
-                        range = 1..100,
-                        label = "밝기",
-                        valueText = "${state.lampBrightness}%",
-                        icon = Icons.Rounded.Lightbulb,
-                        accentColor = lampColor,
-                        onValueChange = { manager.setLampBrightness(it, commitToDevice = false) },
-                        onValueChangeFinished = { manager.setLampBrightness(it, commitToDevice = true) }
-                    )
-
-                    TactilePillSlider(
-                        value = state.volume,
-                        range = 0..30,
-                        label = "볼륨",
-                        valueText = "${state.volume} / 30",
-                        icon = Icons.Rounded.VolumeUp,
-                        accentColor = palette.accentBlue,
-                        onValueChange = { manager.setVolume(it, commitToDevice = false) },
-                        onValueChangeFinished = { manager.setVolume(it, commitToDevice = true) }
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenConnectionSheet)
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = when {
-                                state.audioOutputMode == AudioOutputMode.LAMP_ONLY ->
-                                    "무드등·충전 전용 (음악은 다른 기기)"
-                                state.isA2dpConnected -> "A2DP 오디오 연결됨"
-                                state.isA2dpConnecting -> "A2DP 연결 중…"
-                                else -> "A2DP 오디오 대기"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when {
-                                state.audioOutputMode == AudioOutputMode.LAMP_ONLY -> palette.textSecondary
-                                state.isA2dpConnected -> palette.accentGreen
-                                else -> palette.textTertiary
-                            }
-                        )
-                        Text(
-                            text = "휠 카운트 ${state.wheelCount}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textTertiary
-                        )
-                    }
-                }
-            }
-        }
-
-        // Right Pane: Segmented Navigation + Control Surface
-        Column(
-            modifier = Modifier
-                .weight(0.57f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TabPillStrip(
-                selectedTab = selectedTab,
-                onSelectTab = onSelectTab
-            )
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                ActiveTabBody(
-                    selectedTab = selectedTab,
-                    state = state,
-                    permissions = permissions,
-                    onRequestPermissions = onRequestPermissions,
-                    onPickRingtone = onPickRingtone,
-                    manager = manager
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-        }
+        Icon(
+            imageVector = Icons.Rounded.PowerSettingsNew,
+            contentDescription = if (isOn) "무드등 끄기" else "무드등 켜기",
+            tint = if (isOn) Color(0xFFF4D899) else palette.muted,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
 @Composable
-private fun TabPillStrip(
-    selectedTab: StoneTab,
-    onSelectTab: (StoneTab) -> Unit
+private fun ErrorNotice(
+    message: String,
+    onDismiss: () -> Unit
 ) {
     val palette = LocalStonePalette.current
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .clip(RoundedCornerShape(18.dp))
-            .background(palette.cardGlass)
-            .border(1.dp, palette.hairlineBorder, RoundedCornerShape(18.dp))
-            .padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .clip(shape)
+            .background(Color(0xFFF9EAE8))
+            .border(1.dp, palette.bad.copy(alpha = 0.45f), shape)
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        StoneTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) palette.cardGlassElevated else Color.Transparent)
-                    .then(
-                        if (selected) Modifier.border(1.dp, palette.hairlineBorder, RoundedCornerShape(14.dp))
-                        else Modifier
-                    )
-                    .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = null,
-                    tint = if (selected) palette.accentBlue else palette.textSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = tab.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) palette.textPrimary else palette.textSecondary,
-                    maxLines = 1
-                )
+        Text(
+            text = message,
+            fontSize = 12.sp,
+            color = Color(0xFF7B2D26),
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "닫기",
+                tint = Color(0xFF7B2D26),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomTabBar(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val palette = LocalStonePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.paper.copy(alpha = 0.96f))
+    ) {
+        HorizontalDivider(color = palette.border, thickness = 1.dp)
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .widthIn(max = ShellMaxWidth)
+                .fillMaxWidth()
+                .height(66.dp)
+                .selectableGroup()
+        ) {
+            StoneTab.entries.forEachIndexed { index, tab ->
+                val selected = index == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = null,
+                            tint = if (selected) palette.deepSage else palette.muted,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = tab.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) palette.deepSage else palette.muted,
+                            maxLines = 1
+                        )
+                    }
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 5.dp)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(palette.sage)
+                        )
+                    }
+                }
             }
         }
     }
 }
 
+/**
+ * 제어 (Home) tab — the Muji-quiet page: the real SL-100 photo with the wireless-charging capsule
+ * floating over its top pad, the brass-knob brightness / volume sliders, and the compact 수면 디밍 /
+ * 일출 기상 cards whose pill switches toggle the timers directly.
+ */
 @Composable
-private fun ActiveTabBody(
-    selectedTab: StoneTab,
+private fun HomeTab(
     state: StoneUiState,
-    permissions: PermissionSnapshot,
-    onRequestPermissions: () -> Unit,
-    onPickRingtone: () -> Unit,
-    manager: StoneManager
+    phoneBattery: PhoneBatteryState,
+    onBrightnessChange: (Int, Boolean) -> Unit,
+    onVolumeChange: (Int, Boolean) -> Unit,
+    onSleepToggle: (Boolean) -> Unit,
+    onWakeToggle: (Boolean) -> Unit,
+    onOpenTimers: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    AnimatedContent(
-        targetState = selectedTab,
-        transitionSpec = { fadeIn() togetherWith fadeOut() },
-        label = "tab_content"
-    ) { tab ->
-        when (tab) {
-            StoneTab.MOOD -> MoodLampSection(
-                state = state,
-                onPowerToggle = { manager.setLampPower(it) },
-                onBrightnessChange = { v, commit -> manager.setLampBrightness(v, commit) },
-                onPatternSelect = { manager.setLampPattern(it) },
-                onColorChange = { r, g, b, commit -> manager.setLampColor(r, g, b, forceImmediate = commit) }
-            )
+    val palette = LocalStonePalette.current
 
-            StoneTab.MUSIC -> MusicMoodSection(
-                state = state,
-                permissions = permissions,
-                onRequestAudioPermission = onRequestPermissions,
-                onToggleMusicMood = {
-                    if (state.visualizer.isRunning) manager.stopMusicMood()
-                    else manager.startMusicMood()
-                },
-                onToggleAutoMood = { enabled -> manager.setAutoMoodOnWirelessCharge(enabled) },
-                onMediaPrevious = { manager.mediaPrevious() },
-                onMediaPlayPause = { manager.mediaTogglePlayPause() },
-                onMediaNext = { manager.mediaNext() }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // ── Hero: real STONE photo + wireless charging capsule ──
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                val stageWidth = minOf(240.dp, maxWidth * 0.68f)
+                val imageHeight = stageWidth * (441f / 640f)
+                val stageHeight = imageHeight + 34.dp + 22.dp
+                Box(modifier = Modifier.size(stageWidth, stageHeight)) {
+                    val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
+                    // Lamp glow under the stone
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
+                            .size(width = stageWidth * 0.79f, height = 110.dp)
+                            .background(
+                                brush = Brush.radialGradient(
+                                    colors = if (state.lampOn) {
+                                        listOf(
+                                            lampColor.copy(alpha = 0.50f),
+                                            lampColor.copy(alpha = 0.13f),
+                                            Color.Transparent
+                                        )
+                                    } else {
+                                        listOf(
+                                            lampColor.copy(alpha = 0.04f),
+                                            lampColor.copy(alpha = 0.01f),
+                                            Color.Transparent
+                                        )
+                                    }
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                    // Real SL-100 photo
+                    Image(
+                        painter = painterResource(R.drawable.stone_speaker),
+                        contentDescription = "팬택 스카이 스톤 SL-100",
+                        contentScale = ContentScale.Fit,
+                        colorFilter = if (state.lampOn) {
+                            null
+                        } else {
+                            ColorFilter.colorMatrix(
+                                ColorMatrix().apply { setToSaturation(0.55f) }
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .padding(top = 34.dp, bottom = 22.dp)
+                            .alpha(if (state.lampOn) 1f else 0.62f)
+                    )
+                    // Wireless-charging capsule. It is an absolute overlay inside the photo Box and
+                    // only composed while the phone charges on a wireless pad, so showing or
+                    // hiding it causes 0px of layout shift (wired charging keeps it hidden).
+                    phoneBattery.wirelessBadgeText?.let { badge ->
+                        ChargeBadge(
+                            text = badge,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "SKY STONE",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+                color = palette.ink,
+                maxLines = 1
             )
-
-            StoneTab.SCHEDULE -> ScheduleSection(
-                state = state,
-                permissions = permissions,
-                onUpdateAlarm = { enabled, hour, minute, fadeSec, targetBright, uri ->
-                    manager.updateAlarmConfig(enabled, hour, minute, fadeSec, targetBright, uri)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (state.lampOn) {
+                    "${state.lampPattern.labelKo} · 밝기 ${state.lampBrightness}%"
+                } else {
+                    "무드등 꺼짐"
                 },
-                onPickRingtone = onPickRingtone,
-                onTestAlarm = { manager.triggerAlarmSequence() },
-                onDismissAlarm = { manager.dismissAlarm() },
-                onUpdateSleepConfig = { mins, fadeSec, autoDisconnect ->
-                    manager.updateSleepConfig(mins, fadeSec, autoDisconnect)
-                },
-                onStartSleep = { manager.startSleepTimer() },
-                onCancelSleep = { manager.cancelSleepTimer() }
+                fontSize = 12.5.sp,
+                fontStyle = FontStyle.Italic,
+                color = palette.muted,
+                maxLines = 1
             )
+        }
 
-            StoneTab.DIAGNOSTICS -> DiagnosticsAndNfcSection(
-                state = state,
-                onUpdateNfcConfig = { enabled, light, sound ->
-                    manager.updateNfcConfig(enabled, light, sound)
-                },
-                onTestWelcome = { manager.testWelcomeEffect(it) },
-                onRefreshTelemetry = { manager.refreshStatus() },
-                onProbeAllHiddenGaia = { manager.probeAllHiddenGaiaFeatures() },
-                onSetCsrEqPreset = { manager.setCsrEqPreset(it) },
-                onToggleCsrBassBoost = { manager.toggleCsrBassBoost(it) },
-                onToggleCsr3d = { manager.toggleCsr3dEnhancement(it) },
-                onToggleCsrLed = { manager.toggleCsrLedControl(it) },
-                onSelectTheme = { manager.setThemePreference(it) }
+        // ── Tactile brass-knob sliders ──
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp)
+        ) {
+            TactileKnobSlider(
+                value = state.lampBrightness,
+                range = 0..100,
+                label = "밝기",
+                valueText = "${state.lampBrightness}%",
+                icon = Icons.Rounded.WbSunny,
+                onValueChange = { value -> onBrightnessChange(value, false) },
+                onValueChangeFinished = { value -> onBrightnessChange(value, true) },
+                contentDescription = "무드등 밝기"
+            )
+            TactileKnobSlider(
+                value = state.volume,
+                range = 0..30,
+                label = "볼륨",
+                valueText = "${state.volume} / 30",
+                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                onValueChange = { value -> onVolumeChange(value, false) },
+                onValueChangeFinished = { value -> onVolumeChange(value, true) },
+                contentDescription = "스톤 볼륨"
+            )
+        }
+
+        // ── Compact ritual cards (both can be ON at the same time) ──
+        val sleep = state.sleepTimer
+        val sleepActive = sleep.isActive
+        val sleepSubtitle = if (sleepActive) {
+            val leftMin = ceil(sleep.remainingSeconds / 60.0).toInt().coerceAtLeast(1)
+            "${leftMin}분 남음 · 밝기 ${state.lampBrightness}%"
+        } else {
+            "${state.sleepMinutes}분 · 서서히 소등"
+        }
+        val rampMinutes = (state.alarmFadeSeconds / 60).coerceAtLeast(1)
+        val wakeTimeText = "%02d:%02d".format(state.alarmHour, state.alarmMinute)
+        val wakeSubtitle = when {
+            state.alarmEnabled && state.isAlarmRinging -> "일출 중 · 밝기 ${state.lampBrightness}%"
+            state.alarmEnabled -> "$wakeTimeText 대기 중"
+            else -> "$wakeTimeText · ${rampMinutes}분 전"
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            RitualMiniCard(
+                icon = Icons.Rounded.NightsStay,
+                title = "수면 디밍",
+                subtitle = sleepSubtitle,
+                active = sleepActive,
+                pillChecked = sleepActive,
+                onPillChange = onSleepToggle,
+                onClick = onOpenTimers,
+                modifier = Modifier.weight(1f)
+            )
+            RitualMiniCard(
+                icon = Icons.Rounded.WbSunny,
+                title = "일출 기상",
+                subtitle = wakeSubtitle,
+                active = state.alarmEnabled,
+                pillChecked = state.alarmEnabled,
+                onPillChange = onWakeToggle,
+                onClick = onOpenTimers,
+                modifier = Modifier.weight(1f)
             )
         }
     }
 }
 
 @Composable
-private fun StatusChip(
-    icon: ImageVector,
+private fun ChargeBadge(
     text: String,
-    tint: Color
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalStonePalette.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.sliderTrack)
-            .padding(horizontal = 9.dp, vertical = 5.dp)
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = 4.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color(0x1F26211C),
+                spotColor = Color(0x1F26211C)
+            )
+            .clip(shape)
+            .background(Color(0xEBFAF7F0))
+            .border(1.dp, palette.sage.copy(alpha = 0.48f), shape)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(15.dp)
-        )
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.textPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.deepSage,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun RitualMiniCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    pillChecked: Boolean,
+    onPillChange: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStonePalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (active) Color(0xFFF4F6F1) else palette.card)
+            .border(1.dp, if (active) palette.sage else palette.ink.copy(alpha = 0.28f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 15.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.ink.copy(alpha = 0.78f),
+                modifier = Modifier.size(20.dp)
+            )
+            BrassPillSwitch(
+                checked = pillChecked,
+                onCheckedChange = onPillChange,
+                contentDescription = "${title} 바로 켜기/끄기"
+            )
+        }
+        Text(
+            text = title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.ink,
+            maxLines = 1
+        )
+        Text(
+            text = subtitle,
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            color = if (active) Color(0xFF3D4A35) else palette.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

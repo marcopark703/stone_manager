@@ -19,6 +19,13 @@ import com.pantech.stonemanager.MainActivity
 import com.pantech.stonemanager.R
 import com.pantech.stonemanager.StoneApplication
 import com.pantech.stonemanager.StoneManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class StoneService : Service() {
 
@@ -38,6 +45,8 @@ class StoneService : Service() {
         get() = (application as StoneApplication).stoneManager
 
     private var alarmPlayer: MediaPlayer? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var alarmRingJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,11 +58,24 @@ class StoneService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_ALARM -> {
-                promoteToForeground(NOTIFICATION_ID_ALARM, buildAlarmNotification(), isAlarm = true)
+                // v2.1.0: the alarm fires at (wake time − ramp). The service goes foreground now and
+                // runs the sunrise ramp; once the ramp has finished (the wake time) the chosen alarm
+                // ringtone starts.
+                promoteToForeground(NOTIFICATION_ID_ALARM, buildAlarmNotification(ringing = false), isAlarm = true)
                 stoneManager.triggerAlarmSequence()
-                startAlarmAudio()
+                alarmRingJob?.cancel()
+                alarmRingJob = serviceScope.launch {
+                    val rampSeconds = stoneManager.state.value.alarmFadeSeconds.coerceIn(15, 900)
+                    delay(rampSeconds * 1000L)
+                    if (stoneManager.state.value.isAlarmRinging) {
+                        promoteToForeground(NOTIFICATION_ID_ALARM, buildAlarmNotification(ringing = true), isAlarm = true)
+                        startAlarmAudio()
+                    }
+                }
             }
             ACTION_STOP_ALARM -> {
+                alarmRingJob?.cancel()
+                alarmRingJob = null
                 stoneManager.clearAlarmRingingState()
                 stopAlarmAudio()
                 stopIfIdle()
@@ -84,7 +106,7 @@ class StoneService : Service() {
 
     private fun stopIfIdle() {
         val state = stoneManager.state.value
-        if (!state.visualizer.isRunning && !state.sleepTimer.isActive && !state.isAlarmRinging) {
+        if (!state.sleepTimer.isActive && !state.isAlarmRinging) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         } else {
@@ -132,7 +154,6 @@ class StoneService : Service() {
     private fun buildStatusNotification(): Notification {
         val s = stoneManager.state.value
         val parts = buildList {
-            if (s.visualizer.isRunning) add("음악 무드 연동 중 · ${s.visualizer.mood.labelKo}")
             if (s.sleepTimer.isActive) {
                 val min = s.sleepTimer.remainingSeconds / 60
                 val sec = s.sleepTimer.remainingSeconds % 60
@@ -157,7 +178,7 @@ class StoneService : Service() {
             .build()
     }
 
-    private fun buildAlarmNotification(): Notification {
+    private fun buildAlarmNotification(ringing: Boolean): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             1,
@@ -173,7 +194,9 @@ class StoneService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ALARM)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("STONE 기상 알람")
-            .setContentText("무드등이 서서히 밝아지고 있습니다")
+            .setContentText(
+                if (ringing) "기상 알람이 울리고 있습니다" else "무드등이 서서히 밝아지고 있습니다"
+            )
             .setContentIntent(openAppIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -208,6 +231,8 @@ class StoneService : Service() {
     }
 
     override fun onDestroy() {
+        alarmRingJob?.cancel()
+        serviceScope.cancel()
         stopAlarmAudio()
         super.onDestroy()
     }

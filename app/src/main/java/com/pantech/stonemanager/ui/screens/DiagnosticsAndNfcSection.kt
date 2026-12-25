@@ -2,34 +2,26 @@ package com.pantech.stonemanager.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Nfc
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,459 +30,357 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.pantech.stonemanager.DiagnosticProbeResult
+import androidx.compose.ui.unit.sp
+import com.pantech.stonemanager.BuildConfig
 import com.pantech.stonemanager.StoneUiState
-import com.pantech.stonemanager.data.ThemePreference
+import com.pantech.stonemanager.bluetooth.ConnectionStatus
+import com.pantech.stonemanager.bluetooth.PacketLogEntry
 import com.pantech.stonemanager.permissions.StonePermissions
-import com.pantech.stonemanager.protocol.StonePowerState
+import com.pantech.stonemanager.protocol.AlertColorType
 import com.pantech.stonemanager.protocol.WelcomeLightType
+import com.pantech.stonemanager.ui.components.BrassPillSwitch
+import com.pantech.stonemanager.ui.components.CardLabel
 import com.pantech.stonemanager.ui.components.GlassCard
-import com.pantech.stonemanager.ui.components.SectionHeader
+import com.pantech.stonemanager.ui.components.PhoneBatteryState
+import com.pantech.stonemanager.ui.components.SoftButton
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/**
+ * 기기 tab (web `pane-device` + the native NFC section):
+ * - telemetry tiles: phone battery % + charging type, STONE battery, DC state, RSSI, device name,
+ *   firmware
+ * - welcome lighting (3 modes) and alert lighting (7 colours)
+ * - NFC one-touch controls and tag status
+ * - connection log with a one-tap 복사 button
+ *
+ * The old EQ / bass-boost / 3D / LED diagnostic probes are gone from the UI; the protocol codec in
+ * `AlphaSpeakProtocol` / `StoneBluetoothClient` is untouched and simply unused by the screens.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiagnosticsAndNfcSection(
     state: StoneUiState,
+    phoneBattery: PhoneBatteryState,
     onUpdateNfcConfig: (enabled: Boolean, light: WelcomeLightType, soundEnabled: Boolean) -> Unit,
     onTestWelcome: (WelcomeLightType) -> Unit,
+    onTestAlert: (AlertColorType) -> Unit,
     onRefreshTelemetry: () -> Unit,
-    onProbeAllHiddenGaia: () -> Unit,
-    onSetCsrEqPreset: (Int) -> Unit,
-    onToggleCsrBassBoost: (Boolean) -> Unit,
-    onToggleCsr3d: (Boolean) -> Unit,
-    onToggleCsrLed: (Boolean) -> Unit,
-    onSelectTheme: (ThemePreference) -> Unit,
+    onOpenConnection: () -> Unit,
+    onDisconnect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStonePalette.current
     val context = LocalContext.current
-    var showRawLogs by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    val logText = remember(state.packetLogs) { buildLogText(state.packetLogs) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400L)
+            copied = false
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // NFC One-Touch & Welcome Light Card
-        GlassCard {
+        // ── 배터리 · 상태 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "배터리 · 상태", trailing = "v${BuildConfig.VERSION_NAME}")
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    InfoTile(
+                        label = "내 폰 배터리",
+                        value = phoneBattery.deviceTabLabel,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    InfoTile(
+                        label = "스톤 배터리*",
+                        value = state.batteryPercentEstimate?.let { "$it%" } ?: "-",
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    InfoTile(
+                        label = "스톤 전원/DC",
+                        value = state.powerState.labelKo,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    InfoTile(
+                        label = "신호(RSSI)",
+                        value = state.rssiDbm?.let { "$it dBm" } ?: "-",
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    InfoTile(
+                        label = "기기 이름",
+                        value = state.deviceName.ifBlank { "-" },
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    InfoTile(
+                        label = "펌웨어",
+                        value = state.firmwareVersion.ifBlank { "-" },
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(9.dp))
+            Text(
+                text = "* 스톤은 상시 전원 연결 시 배터리 수치가 고정값일 수 있어요.",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = palette.muted
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                SoftButton(text = "스톤 연결", onClick = onOpenConnection)
+                SoftButton(text = "상태 새로 읽기", onClick = onRefreshTelemetry)
+                SoftButton(
+                    text = "연결 해제",
+                    onClick = onDisconnect,
+                    danger = true,
+                    enabled = state.connectionStatus == ConnectionStatus.CONNECTED
+                )
+            }
+        }
+
+        // ── 웰컴 라이팅 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "웰컴 라이팅")
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                WelcomeLightType.entries.forEach { light ->
+                    SoftButton(
+                        text = light.labelKo,
+                        selected = state.nfcWelcomeLight == light,
+                        onClick = {
+                            onUpdateNfcConfig(state.nfcWelcomeEnabled, light, state.nfcWelcomeSoundEnabled)
+                            onTestWelcome(light)
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.accentBlue.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Nfc,
-                            contentDescription = null,
-                            tint = palette.accentBlue
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "NFC 원터치 연결 & 웰컴 효과",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = when {
-                                !state.nfcAvailable -> "NFC 하드웨어 없음"
-                                state.nfcEnabled -> "표준 Android NfcAdapter 대기 중"
-                                else -> "시스템 NFC가 꺼져 있음"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
+                Text(
+                    text = "웰컴 사운드",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                BrassPillSwitch(
+                    checked = state.nfcWelcomeSoundEnabled,
+                    onCheckedChange = {
+                        onUpdateNfcConfig(state.nfcWelcomeEnabled, state.nfcWelcomeLight, it)
+                    },
+                    contentDescription = "웰컴 사운드"
+                )
+            }
+        }
+
+        // ── 알람 라이팅 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "알람 라이팅")
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                AlertColorType.entries.forEach { color ->
+                    SoftButton(
+                        text = color.labelKo,
+                        onClick = { onTestAlert(color) }
+                    )
                 }
-                Switch(
+            }
+        }
+
+        // ── NFC 원터치 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "NFC 원터치",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            !state.nfcAvailable -> "이 기기는 NFC를 지원하지 않습니다"
+                            state.nfcEnabled -> "스톤에 태그하면 켜고 웰컴 효과가 나옵니다"
+                            else -> "시스템 NFC가 꺼져 있습니다"
+                        },
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                BrassPillSwitch(
                     checked = state.nfcWelcomeEnabled,
                     onCheckedChange = {
                         onUpdateNfcConfig(it, state.nfcWelcomeLight, state.nfcWelcomeSoundEnabled)
                     },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accentBlue
-                    )
+                    contentDescription = "NFC 원터치"
                 )
             }
 
             if (state.nfcAvailable && !state.nfcEnabled) {
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { StonePermissions.openNfcSettings(context) },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("NFC 설정 켜기", color = palette.accentAmber)
-                }
-            }
-
-            if (state.lastNfcEventMessage != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "최근 NFC: ${state.lastNfcEventMessage}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.accentGreen
+                SoftButton(
+                    text = "NFC 설정 열기",
+                    onClick = { StonePermissions.openNfcSettings(context) }
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "웰컴 라이트 패턴 (0x0242)",
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.textSecondary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WelcomeLightType.entries.forEach { light ->
-                    val selected = state.nfcWelcomeLight == light
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (selected) palette.accentBlue.copy(alpha = 0.22f)
-                                else palette.sliderTrack
-                            )
-                            .border(
-                                1.dp,
-                                if (selected) palette.accentBlue.copy(alpha = 0.7f) else palette.hairlineBorder,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                onUpdateNfcConfig(
-                                    state.nfcWelcomeEnabled,
-                                    light,
-                                    state.nfcWelcomeSoundEnabled
-                                )
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) {
-                        Column {
-                            Text(
-                                text = light.labelKo,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) palette.textPrimary else palette.textSecondary
-                            )
-                            Text(
-                                text = light.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textTertiary
-                            )
-                        }
-                    }
-                }
+            if (state.lastNfcEventMessage != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "최근 태그: ${state.lastNfcEventMessage}",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = palette.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
+        // ── 연결 로그 ──
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "웰컴 차임 사운드 재생",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.textPrimary
+                CardLabel(
+                    title = "연결 로그",
+                    modifier = Modifier.weight(1f)
                 )
-                Switch(
-                    checked = state.nfcWelcomeSoundEnabled,
-                    onCheckedChange = {
-                        onUpdateNfcConfig(state.nfcWelcomeEnabled, state.nfcWelcomeLight, it)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accentBlue
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = { onTestWelcome(state.nfcWelcomeLight) },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("선택한 웰컴 라이트 · 사운드 미리 테스트")
-            }
-        }
-
-        // Stone Hardware Telemetry Card
-        GlassCard {
-            SectionHeader(
-                title = "스톤 하드웨어 상태 (AlphaSpeak)",
-                subtitle = "배터리 · DCSTATE 무선충전 · 휠 버튼 카운터 · MAC",
-                trailing = {
-                    OutlinedButton(
-                        onClick = onRefreshTelemetry,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("갱신")
+                Spacer(modifier = Modifier.width(8.dp))
+                SoftButton(
+                    text = if (copied) "복사됨" else "복사",
+                    selected = copied,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(logText.ifBlank { "대기 중..." }))
+                        copied = true
                     }
-                }
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            TelemetryLine("전원 / 충전 (DCSTATE)", state.powerState.labelKo)
-            TelemetryLine(
-                "배터리 단계",
-                if (state.batteryStep in 0..5) "${state.batteryStep} / 5 (약 ${state.batteryPercentEstimate ?: 0}%)" else "-"
-            )
-            TelemetryLine("오디오 출력 (A2DP)", if (state.isA2dpConnected) "연결됨" else "미연결")
-            TelemetryLine("펌웨어 버전", state.firmwareVersion)
-            TelemetryLine("하드웨어 MAC", state.hardwareMac)
-            TelemetryLine("RSSI 신호 강도", state.rssiDbm?.let { "$it dBm" } ?: "-")
-            TelemetryLine("상단 휠/버튼 입력 카운트", "${state.wheelCount} (0x0457)")
-            TelemetryLine("GAIA 전송 채널", state.activeTransport.label)
-        }
-
-        // Hidden CSR GAIA Diagnostic Menu
-        GlassCard {
-            val diag = state.diagnostics
-            SectionHeader(
-                title = "숨은 CSR GAIA 음향 · LED 진단",
-                subtitle = "GaiaLink 표준 CSR 명령어(EQ / BassBoost / 3D / LED)의 스톤 펌웨어 응답 확인",
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.BugReport,
-                        contentDescription = null,
-                        tint = palette.accentAmber
-                    )
-                }
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Button(
-                onClick = onProbeAllHiddenGaia,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accentAmber,
-                    contentColor = Color.Black
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("숨은 GAIA 기능 전체 프로브 실행", fontWeight = FontWeight.SemiBold)
+                )
             }
-
             Spacer(modifier = Modifier.height(12.dp))
-
-            TelemetryLine("GAIA API 버전 (0x0300)", diag.apiVersion)
-            TelemetryLine("펌웨어 빌드 (0x0304)", diag.appVersion)
-            TelemetryLine("CSR 배터리 mV (0x0302)", diag.csrBatteryMv?.let { "$it mV" } ?: "-")
-            TelemetryLine("최근 이벤트 알림", diag.lastNotification)
-
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = palette.divider)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            ProbeStatusRow(
-                name = "EQ 프리셋 (0x0214 / 0x0294)",
-                result = diag.eqProbe,
-                actionLabel = "Preset ${(diag.eqPreset + 1) % 6}",
-                onTest = { onSetCsrEqPreset((diag.eqPreset + 1) % 6) }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            ProbeStatusRow(
-                name = "베이스 부스트 (0x0215 / 0x0295)",
-                result = diag.bassBoostProbe,
-                actionLabel = if (diag.bassBoostOn) "끄기" else "켜기",
-                onTest = { onToggleCsrBassBoost(!diag.bassBoostOn) }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            ProbeStatusRow(
-                name = "3D 음향 확장 (0x0216 / 0x0296)",
-                result = diag.threeDProbe,
-                actionLabel = if (diag.threeDOn) "끄기" else "켜기",
-                onTest = { onToggleCsr3d(!diag.threeDOn) }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            ProbeStatusRow(
-                name = "CSR LED 제어 (0x0207 / 0x0287)",
-                result = diag.ledProbe,
-                actionLabel = if (diag.csrLedOn) "끄기" else "켜기",
-                onTest = { onToggleCsrLed(!diag.csrLedOn) }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = { showRawLogs = !showRawLogs },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 190.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1C1916))
             ) {
-                Text(if (showRawLogs) "패킷 Hex 로그 숨기기 (${state.packetLogs.size})" else "패킷 Hex 로그 보기 (${state.packetLogs.size})")
-            }
-
-            if (showRawLogs && state.packetLogs.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(
+                val scrollState = rememberScrollState()
+                Text(
+                    text = logText.ifBlank { "대기 중..." },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    state.packetLogs.take(18).forEach { entry ->
-                        Text(
-                            text = "${entry.direction} [${entry.summary}]",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = when (entry.direction) {
-                                "TX" -> palette.accentBlue
-                                "SYS" -> palette.accentAmber
-                                "ERR" -> palette.accentRed
-                                else -> palette.accentGreen
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
-        // Appearance Theme Card
-        GlassCard {
-            SectionHeader(
-                title = "앱 화면 테마",
-                subtitle = "다크 모드 기본 · 라이트 모드 지원"
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    ThemePreference.SYSTEM to "시스템 설정",
-                    ThemePreference.DARK to "다크 (기본)",
-                    ThemePreference.LIGHT to "라이트"
-                ).forEach { (pref, label) ->
-                    val selected = state.themePreference == pref
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (selected) palette.accentBlue.copy(alpha = 0.22f)
-                                else palette.sliderTrack
-                            )
-                            .border(
-                                1.dp,
-                                if (selected) palette.accentBlue.copy(alpha = 0.7f) else palette.hairlineBorder,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable { onSelectTheme(pref) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) palette.textPrimary else palette.textSecondary
-                        )
-                    }
-                }
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = Color(0xFFE5DED0)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TelemetryLine(label: String, value: String) {
+private fun InfoTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
     val palette = LocalStonePalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(palette.paper)
+            .border(1.dp, palette.border, shape)
+            .padding(horizontal = 13.dp, vertical = 11.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.textSecondary,
-            modifier = Modifier.weight(1f),
+            fontSize = 11.sp,
+            color = palette.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = palette.textPrimary,
-            maxLines = 1,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.ink,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
 }
 
-@Composable
-private fun ProbeStatusRow(
-    name: String,
-    result: DiagnosticProbeResult,
-    actionLabel: String,
-    onTest: () -> Unit
-) {
-    val palette = LocalStonePalette.current
-    val badgeColor = when (result.supported) {
-        true -> palette.accentGreen
-        false -> palette.accentRed
-        null -> palette.textTertiary
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = result.detail,
-                style = MaterialTheme.typography.labelSmall,
-                color = badgeColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        OutlinedButton(
-            onClick = onTest,
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text(actionLabel, style = MaterialTheme.typography.labelMedium)
-        }
+private fun buildLogText(entries: List<PacketLogEntry>): String {
+    if (entries.isEmpty()) return ""
+    val fmt = SimpleDateFormat("HH:mm:ss", Locale.KOREAN)
+    return entries.joinToString("\n") { entry ->
+        "[${fmt.format(Date(entry.timestampMs))}] ${entry.direction} ${entry.summary}"
     }
 }

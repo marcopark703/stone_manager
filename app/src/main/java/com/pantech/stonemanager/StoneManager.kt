@@ -1,20 +1,13 @@
 package com.pantech.stonemanager
 
-import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.media.AudioManager
-import android.os.BatteryManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.pantech.stonemanager.alarm.StoneAlarmScheduler
-import com.pantech.stonemanager.auto.AutoMoodDecision
-import com.pantech.stonemanager.auto.AutoMoodPolicy
-import com.pantech.stonemanager.auto.AutoMoodSignal
+import com.pantech.stonemanager.audio.VolumeMute
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.bluetooth.DiscoveredStoneDevice
 import com.pantech.stonemanager.bluetooth.PacketLogEntry
@@ -28,6 +21,7 @@ import com.pantech.stonemanager.nfc.StoneNfcHandler
 import com.pantech.stonemanager.nfc.StoneNfcTagResult
 import com.pantech.stonemanager.protocol.AlphaSpeakCodec
 import com.pantech.stonemanager.protocol.AlphaSpeakCommand
+import com.pantech.stonemanager.protocol.AlertColorType
 import com.pantech.stonemanager.protocol.GaiaEventId
 import com.pantech.stonemanager.protocol.GaiaStatus
 import com.pantech.stonemanager.protocol.MoodColorType
@@ -35,10 +29,6 @@ import com.pantech.stonemanager.protocol.StonePowerState
 import com.pantech.stonemanager.protocol.StoneProtocolEvent
 import com.pantech.stonemanager.protocol.WelcomeLightType
 import com.pantech.stonemanager.service.StoneService
-import com.pantech.stonemanager.visualizer.LampFrame
-import com.pantech.stonemanager.visualizer.MoodLampTelemetry
-import com.pantech.stonemanager.visualizer.Rgb
-import com.pantech.stonemanager.visualizer.StoneAudioVisualizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,9 +38,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class DiagnosticProbeResult(
@@ -106,6 +96,10 @@ data class StoneUiState(
 
     // Audio & Lamp state
     val volume: Int = 15,
+    /** The speaker is silent because the user muted it (SET_VOLUME(0)), not because they chose 0. */
+    val isMuted: Boolean = false,
+    /** Level the mute button restores; always 1..30. */
+    val lastAudibleVolume: Int = VolumeMute.DEFAULT_UNMUTE_VOLUME,
     val lampOn: Boolean = false,
     val lampBrightness: Int = 75,
     val lampPattern: MoodColorType = MoodColorType.SOLID,
@@ -113,19 +107,15 @@ data class StoneUiState(
     val lampGreen: Int = 180,
     val lampBlue: Int = 110,
 
-    // Music mood link
-    val visualizer: MoodLampTelemetry = MoodLampTelemetry(),
+    // Media transport
     val isMusicPlaying: Boolean = false,
-    val autoMoodOnWirelessCharge: Boolean = true,
-    val isWirelessCharging: Boolean = false,
-    val isAutoMoodActive: Boolean = false,
 
     // Alarm & Sleep
     val alarmEnabled: Boolean = false,
     val alarmHour: Int = 7,
     val alarmMinute: Int = 30,
-    val alarmFadeSeconds: Int = 45,
-    val alarmTargetBrightness: Int = 85,
+    val alarmFadeSeconds: Int = 600,
+    val alarmTargetBrightness: Int = 100,
     val alarmRingtoneUri: String = "",
     val isAlarmRinging: Boolean = false,
     val nextAlarmTriggerMs: Long? = null,
@@ -155,10 +145,6 @@ class StoneManager(private val appContext: Context) {
     val preferences = StonePreferences(appContext)
     val bluetooth = StoneBluetoothClient(appContext)
 
-    private val visualizer = StoneAudioVisualizer { frame ->
-        sendMoodLampFrame(frame)
-    }
-
     private val _state = MutableStateFlow(
         StoneUiState(
             nfcAvailable = StoneNfcHandler.isNfcAvailable(appContext),
@@ -172,29 +158,11 @@ class StoneManager(private val appContext: Context) {
     private var alarmFadeJob: Job? = null
     private var pendingWelcomeAfterConnect: WelcomeLightType? = null
     private var lastManualColorSendAt = 0L
-    private var lampBeforeMood: LampSnapshot? = null
-
-    private val autoMoodPolicy = AutoMoodPolicy()
-    private var wirelessReceiver: BroadcastReceiver? = null
-    private var lastAutoMoodStartAttemptMs = 0L
-
-    /** The lamp exactly as the user left it before the music mood took over, restored on stop. */
-    private data class LampSnapshot(
-        val on: Boolean,
-        val brightness: Int,
-        val pattern: MoodColorType,
-        val red: Int,
-        val green: Int,
-        val blue: Int
-    )
 
     init {
         observePreferences()
         observeBluetooth()
-        observeVisualizer()
         startMediaPlaybackPolling()
-        observeWirelessCharging()
-        startAutoMoodMonitor()
         refreshNfcStatus()
     }
 
@@ -211,6 +179,12 @@ class StoneManager(private val appContext: Context) {
             lastDeviceMac = prefs.lastDeviceMac,
             deviceName = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lastDeviceName else _state.value.deviceName,
             volume = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.volume else _state.value.volume,
+            isMuted = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.volume == 0 else _state.value.isMuted,
+            lastAudibleVolume = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                VolumeMute.audibleFloor(prefs.volumeRestore)
+            } else {
+                _state.value.lastAudibleVolume
+            },
             lampOn = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampOn else _state.value.lampOn,
             lampBrightness = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampBrightness else _state.value.lampBrightness,
             lampPattern = if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) prefs.lampPattern else _state.value.lampPattern,
@@ -221,8 +195,9 @@ class StoneManager(private val appContext: Context) {
             alarmEnabled = prefs.alarmEnabled,
             alarmHour = prefs.alarmHour,
             alarmMinute = prefs.alarmMinute,
-            alarmFadeSeconds = prefs.alarmFadeSeconds,
-            alarmTargetBrightness = prefs.alarmTargetBrightness,
+            // v2.1.0: the sunrise ramp is one of 5 / 10 / 15 minutes before the wake time.
+            alarmFadeSeconds = StoneAlarmScheduler.rampSecondsFor(prefs.alarmFadeSeconds),
+            alarmTargetBrightness = 100,
             alarmRingtoneUri = prefs.alarmRingtoneUri,
             sleepMinutes = prefs.sleepMinutes,
             sleepFadeSeconds = prefs.sleepFadeSeconds,
@@ -230,12 +205,8 @@ class StoneManager(private val appContext: Context) {
             nfcWelcomeEnabled = prefs.nfcWelcomeEnabled,
             nfcWelcomeLight = prefs.nfcWelcomeLight,
             nfcWelcomeSoundEnabled = prefs.nfcWelcomeSoundEnabled,
-            autoMoodOnWirelessCharge = prefs.autoMoodOnWirelessCharge,
             themePreference = prefs.themePreference
         )
-
-        // The music mood keeps its brightness anchored to the user's mood lamp brightness.
-        visualizer.setBaseBrightness(_state.value.lampBrightness)
     }
 
     private fun observeBluetooth() {
@@ -249,11 +220,6 @@ class StoneManager(private val appContext: Context) {
                     onStoneConnected()
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
                     telemetryPollJob?.cancel()
-                    if (_state.value.visualizer.isRunning) {
-                        stopMusicMood(userInitiated = false)
-                    } else {
-                        publishAutoMoodState()
-                    }
                 }
             }
         }
@@ -312,14 +278,6 @@ class StoneManager(private val appContext: Context) {
         }
     }
 
-    private fun observeVisualizer() {
-        scope.launch {
-            visualizer.telemetry.collect { vis ->
-                _state.value = _state.value.copy(visualizer = vis)
-            }
-        }
-    }
-
     fun refreshNfcStatus() {
         _state.value = _state.value.copy(
             nfcAvailable = StoneNfcHandler.isNfcAvailable(appContext),
@@ -354,7 +312,6 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun disconnect() {
-        stopMusicMood()
         cancelSleepTimer()
         bluetooth.disconnect()
     }
@@ -404,14 +361,11 @@ class StoneManager(private val appContext: Context) {
         telemetryPollJob = scope.launch {
             while (isActive && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
                 delay(12_000L)
-                // Avoid extra polling traffic while visualizer is streaming at 5-8 Hz
-                if (!_state.value.visualizer.isRunning) {
-                    send(AlphaSpeakCodec.getBatteryLevel(), "POLL_BATTERY")
-                    delay(80)
-                    send(AlphaSpeakCodec.getDcState(), "POLL_DCSTATE")
-                    delay(80)
-                    send(AlphaSpeakCodec.getCurrentRssi(), "POLL_RSSI")
-                }
+                send(AlphaSpeakCodec.getBatteryLevel(), "POLL_BATTERY")
+                delay(80)
+                send(AlphaSpeakCodec.getDcState(), "POLL_DCSTATE")
+                delay(80)
+                send(AlphaSpeakCodec.getCurrentRssi(), "POLL_RSSI")
             }
         }
     }
@@ -420,8 +374,13 @@ class StoneManager(private val appContext: Context) {
         val cur = _state.value
         when (event) {
             is StoneProtocolEvent.VolumeChanged -> {
-                _state.value = cur.copy(volume = event.level.coerceIn(0, AlphaSpeakCommand.MAX_VOLUME))
-                scope.launch { preferences.saveVolume(event.level) }
+                val next = VolumeMute.fromVolume(event.level, cur.lastAudibleVolume)
+                _state.value = cur.copy(
+                    volume = next.volume,
+                    isMuted = next.isMuted,
+                    lastAudibleVolume = next.lastAudibleVolume
+                )
+                scope.launch { preferences.saveVolume(next.volume, next.lastAudibleVolume) }
             }
             is StoneProtocolEvent.MoodBrightnessChanged -> {
                 _state.value = cur.copy(lampBrightness = event.brightness.coerceIn(0, 100))
@@ -595,6 +554,9 @@ class StoneManager(private val appContext: Context) {
                 cur.lampBlue
             )
             if (on) {
+                // Every lamp action (built-in pattern, preset or plain power-on) ends on this Run
+                // frame: the firmware drives the LEDs from Run, so this is what makes power,
+                // brightness and pattern behave the same for all eight choices.
                 send(
                     AlphaSpeakCodec.setRunMoodLightRun(
                         cur.lampBrightness,
@@ -606,17 +568,16 @@ class StoneManager(private val appContext: Context) {
                     "RUN_MOODLIGHT(B=${cur.lampBrightness}, ${cur.lampPattern.name}, RGB=${cur.lampRed},${cur.lampGreen},${cur.lampBlue})"
                 )
             } else {
-                if (cur.visualizer.isRunning) stopMusicMood()
                 send(AlphaSpeakCodec.setRunMoodLightStop(), "STOP_MOODLIGHT")
             }
         }
     }
 
+    /** v2.1.0: every lamp action ends on this Run frame. Brightness may go all the way to 0%. */
     fun setLampBrightness(brightness: Int, commitToDevice: Boolean = true) {
-        val clamped = brightness.coerceIn(1, 100)
+        val clamped = brightness.coerceIn(0, 100)
         val cur = _state.value
         _state.value = cur.copy(lampBrightness = clamped)
-        visualizer.setBaseBrightness(clamped)
         if (!commitToDevice) return
         scope.launch {
             preferences.saveLampState(
@@ -629,6 +590,20 @@ class StoneManager(private val appContext: Context) {
             )
             if (cur.lampOn) {
                 send(AlphaSpeakCodec.setMoodBrightness(clamped), "SET_MOODLIGHT($clamped)")
+                // A built-in pattern only changes its light through the Run frame, so the stored
+                // brightness alone left the panel at its old level. Re-sending Run with the new
+                // brightness makes the gauge move the panel immediately.
+                delay(30)
+                send(
+                    AlphaSpeakCodec.setRunMoodLightRun(
+                        clamped,
+                        cur.lampPattern,
+                        cur.lampRed,
+                        cur.lampGreen,
+                        cur.lampBlue
+                    ),
+                    "RUN_MOODLIGHT(B=$clamped)"
+                )
             }
         }
     }
@@ -638,14 +613,21 @@ class StoneManager(private val appContext: Context) {
         _state.value = cur.copy(lampPattern = pattern, lampOn = true)
         scope.launch {
             preferences.saveLampState(true, cur.lampBrightness, pattern, cur.lampRed, cur.lampGreen, cur.lampBlue)
+            // The firmware keeps the type in its own settings and runs the LEDs from the Run frame,
+            // so a pattern picked while the lamp was off used to leave the panel dark. Send both:
+            // the type first, then Run, which is also what turns the lamp on.
             send(AlphaSpeakCodec.setMoodColorType(pattern), "SET_MOODCOLORTYPE(${pattern.name})")
-            if (pattern == MoodColorType.SOLID) {
-                delay(35)
-                send(
-                    AlphaSpeakCodec.setMoodColor(cur.lampRed, cur.lampGreen, cur.lampBlue),
-                    "SET_MOODCOLOR(${cur.lampRed},${cur.lampGreen},${cur.lampBlue})"
-                )
-            }
+            delay(35)
+            send(
+                AlphaSpeakCodec.setRunMoodLightRun(
+                    cur.lampBrightness,
+                    pattern,
+                    cur.lampRed,
+                    cur.lampGreen,
+                    cur.lampBlue
+                ),
+                "RUN_MOODLIGHT(B=${cur.lampBrightness}, ${pattern.name})"
+            )
         }
     }
 
@@ -679,247 +661,44 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun setVolume(level: Int, commitToDevice: Boolean = true) {
-        val clamped = level.coerceIn(0, AlphaSpeakCommand.MAX_VOLUME)
-        _state.value = _state.value.copy(volume = clamped)
+        val next = VolumeMute.afterVolumeChange(level, _state.value.lastAudibleVolume)
+        _state.value = _state.value.copy(
+            volume = next.volume,
+            isMuted = next.isMuted,
+            lastAudibleVolume = next.lastAudibleVolume
+        )
         if (!commitToDevice) return
         scope.launch {
-            preferences.saveVolume(clamped)
-            send(AlphaSpeakCodec.setVolume(clamped), "SET_VOLUME($clamped)")
+            preferences.saveVolume(next.volume, next.lastAudibleVolume)
+            send(AlphaSpeakCodec.setVolume(next.volume), "SET_VOLUME(${next.volume})")
+        }
+    }
+
+    /**
+     * Round mute button: silence the speaker now, or bring back the level the user had before.
+     *
+     * Muting is the firmware's own `SET_VOLUME(0)` — there is no separate mute command — so the
+     * gauge drops with the sound and the button shows the muted state.
+     */
+    fun toggleMute() {
+        val cur = _state.value
+        val next = VolumeMute.toggle(cur.volume, cur.lastAudibleVolume)
+        _state.value = cur.copy(
+            volume = next.volume,
+            isMuted = next.isMuted,
+            lastAudibleVolume = next.lastAudibleVolume
+        )
+        scope.launch {
+            preferences.saveVolume(next.volume, next.lastAudibleVolume)
+            send(
+                AlphaSpeakCodec.setVolume(next.volume),
+                if (next.isMuted) "MUTE" else "UNMUTE(${next.volume})"
+            )
         }
     }
 
     fun refreshStatus() {
         scope.launch { requestInitialStatus() }
-    }
-
-    // --- Music mood link ---
-
-    /**
-     * Starts the music mood link: the mood lamp follows the tempo/energy colour family of whatever
-     * the phone is playing, fading slowly between colours and never going dark.
-     */
-    fun startMusicMood(): Boolean {
-        val cur = _state.value
-        var snapshotJustCaptured = false
-        if (lampBeforeMood == null) {
-            lampBeforeMood = LampSnapshot(
-                on = cur.lampOn,
-                brightness = cur.lampBrightness,
-                pattern = cur.lampPattern,
-                red = cur.lampRed,
-                green = cur.lampGreen,
-                blue = cur.lampBlue
-            )
-            snapshotJustCaptured = true
-        }
-        val started = visualizer.start(Rgb(cur.lampRed, cur.lampGreen, cur.lampBlue))
-        if (!started && snapshotJustCaptured) {
-            lampBeforeMood = null
-        }
-        if (started) {
-            visualizer.setBaseBrightness(cur.lampBrightness)
-            _state.value = cur.copy(lampOn = true, lampPattern = MoodColorType.SOLID)
-            // Show the lamp at the user's own colour first; the mood colour fades in from there.
-            scope.launch {
-                send(
-                    AlphaSpeakCodec.setRunMoodLightRun(
-                        cur.lampBrightness,
-                        MoodColorType.SOLID,
-                        cur.lampRed,
-                        cur.lampGreen,
-                        cur.lampBlue
-                    ),
-                    "MOOD_INIT_LAMP"
-                )
-            }
-            startForegroundServiceAction(StoneService.ACTION_SYNC_NOTIFICATION)
-        }
-        return started
-    }
-
-    /**
-     * Stops the music mood link and puts the lamp back the way the user had it.
-     *
-     * @param userInitiated true for a tap on the stop button or the lamp power switch; the automatic
-     *   rule then stays quiet until the charge session or the current playback cycle ends.
-     */
-    fun stopMusicMood(userInitiated: Boolean = true) {
-        if (userInitiated) autoMoodPolicy.onUserStopped() else autoMoodPolicy.onAutoStopped()
-        visualizer.stop()
-        val cur = _state.value
-        val snapshot = lampBeforeMood
-        lampBeforeMood = null
-        val restoreOn = snapshot?.on ?: cur.lampOn
-        val restoreBrightness = cur.lampBrightness
-        val restorePattern = snapshot?.pattern ?: cur.lampPattern
-        val restoreRed = snapshot?.red ?: cur.lampRed
-        val restoreGreen = snapshot?.green ?: cur.lampGreen
-        val restoreBlue = snapshot?.blue ?: cur.lampBlue
-        _state.value = cur.copy(
-            lampOn = restoreOn,
-            lampBrightness = restoreBrightness,
-            lampPattern = restorePattern,
-            lampRed = restoreRed,
-            lampGreen = restoreGreen,
-            lampBlue = restoreBlue,
-            isAutoMoodActive = autoMoodPolicy.isAutoMoodActive
-        )
-        visualizer.setBaseBrightness(restoreBrightness)
-        if (cur.connectionStatus == ConnectionStatus.CONNECTED) {
-            scope.launch {
-                if (restoreOn) {
-                    send(
-                        AlphaSpeakCodec.setRunMoodLightRun(
-                            restoreBrightness,
-                            restorePattern,
-                            restoreRed,
-                            restoreGreen,
-                            restoreBlue
-                        ),
-                        "MOOD_RESTORE_LAMP"
-                    )
-                } else {
-                    send(AlphaSpeakCodec.setRunMoodLightStop(), "MOOD_RESTORE_OFF")
-                }
-            }
-        }
-        updateServiceNotificationState()
-    }
-
-    private suspend fun sendMoodLampFrame(frame: LampFrame) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        // The persisted lamp preset (colour/brightness) is left untouched so stopping the mood
-        // link restores exactly what the user had set.
-        send(
-            AlphaSpeakCodec.setRunMoodLightRun(
-                frame.brightness,
-                MoodColorType.SOLID,
-                frame.red,
-                frame.green,
-                frame.blue
-            ),
-            "MOOD_RGB(${frame.red},${frame.green},${frame.blue} B=${frame.brightness})"
-        )
-    }
-
-    // --- Automatic music mood: wireless charging + music playing ---
-
-    fun setAutoMoodOnWirelessCharge(enabled: Boolean) {
-        _state.value = _state.value.copy(autoMoodOnWirelessCharge = enabled)
-        scope.launch { preferences.saveAutoMoodOnWirelessCharge(enabled) }
-        if (!enabled) {
-            // Turning the automation off releases the lamp: hand it back to the user's own preset.
-            if (autoMoodPolicy.isAutoMoodActive && _state.value.visualizer.isRunning) {
-                stopMusicMood(userInitiated = false)
-            }
-            autoMoodPolicy.reset()
-            publishAutoMoodState()
-        } else {
-            lastAutoMoodStartAttemptMs = 0L
-            evaluateAutoMood()
-        }
-    }
-
-    /** Registers the battery broadcast and seeds the current plugged state from its sticky intent. */
-    private fun observeWirelessCharging() {
-        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
-                applyWirelessCharging(
-                    AutoMoodPolicy.isWirelessPlugged(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0))
-                )
-            }
-        }
-        wirelessReceiver = receiver
-        runCatching {
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-        }
-        refreshWirelessChargingFromSticky()
-    }
-
-    /** ACTION_BATTERY_CHANGED is sticky: a null receiver returns the last broadcast. */
-    private fun refreshWirelessChargingFromSticky() {
-        val sticky = runCatching {
-            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull() ?: return
-        applyWirelessCharging(
-            AutoMoodPolicy.isWirelessPlugged(sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0))
-        )
-    }
-
-    private fun applyWirelessCharging(charging: Boolean) {
-        if (_state.value.isWirelessCharging == charging) return
-        _state.value = _state.value.copy(isWirelessCharging = charging)
-        evaluateAutoMood()
-    }
-
-    private fun startAutoMoodMonitor() {
-        scope.launch {
-            var tick = 0
-            while (isActive) {
-                delay(AUTO_MOOD_POLL_MS)
-                // Battery broadcast misses nothing, but re-read the sticky value now and then in case
-                // the process was restarted while the phone sat on the charger.
-                if (tick++ % 5 == 0) refreshWirelessChargingFromSticky()
-                evaluateAutoMood()
-            }
-        }
-    }
-
-    private fun evaluateAutoMood() {
-        val cur = _state.value
-        val musicActive = isMusicActiveNow()
-        if (cur.isMusicPlaying != musicActive) {
-            _state.value = cur.copy(isMusicPlaying = musicActive)
-        }
-        val signal = AutoMoodSignal(
-            enabled = cur.autoMoodOnWirelessCharge,
-            stoneConnected = cur.connectionStatus == ConnectionStatus.CONNECTED,
-            wirelessCharging = cur.isWirelessCharging,
-            musicActive = musicActive,
-            // Read the visualizer directly: telemetry reaches StoneUiState one frame later, and the
-            // rule must not mistake that gap for "the link died" and start it twice.
-            musicMoodRunning = visualizer.telemetry.value.isRunning
-        )
-        when (autoMoodPolicy.update(SystemClock.elapsedRealtime(), signal)) {
-            AutoMoodDecision.START -> attemptAutoMoodStart()
-            AutoMoodDecision.STOP -> stopMusicMood(userInitiated = false)
-            AutoMoodDecision.IDLE -> publishAutoMoodState()
-        }
-    }
-
-    private fun attemptAutoMoodStart() {
-        val now = SystemClock.elapsedRealtime()
-        // Without the audio-capture permission the visualizer cannot start: wait for the user
-        // instead of retrying (and logging an error) every second.
-        if (!hasRecordAudioPermission()) return
-        if (now - lastAutoMoodStartAttemptMs < AUTO_MOOD_RETRY_MS) return
-        lastAutoMoodStartAttemptMs = now
-        if (startMusicMood()) {
-            autoMoodPolicy.onAutoStartSucceeded()
-        }
-        publishAutoMoodState()
-    }
-
-    private fun hasRecordAudioPermission(): Boolean =
-        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-
-    private fun isMusicActiveNow(): Boolean = try {
-        (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
-    } catch (_: Throwable) {
-        false
-    }
-
-    private fun publishAutoMoodState() {
-        if (_state.value.isAutoMoodActive == autoMoodPolicy.isAutoMoodActive) return
-        _state.value = _state.value.copy(isAutoMoodActive = autoMoodPolicy.isAutoMoodActive)
     }
 
     // --- Media control (previous / play-pause / next) ---
@@ -1026,8 +805,11 @@ class StoneManager(private val appContext: Context) {
         targetBrightness: Int,
         ringtoneUri: String
     ) {
+        // The wake alarm fires at (wake time − ramp), so the lamp reaches full warmth at the wake
+        // time. When ramp is 0 (legacy saved settings) it fires right at the wake time.
+        val leadMinutes = if (enabled) StoneAlarmScheduler.leadMinutesFor(fadeSeconds) else 0
         val triggerAt = if (enabled) {
-            StoneAlarmScheduler.scheduleWakeAlarm(appContext, hour, minute)
+            StoneAlarmScheduler.scheduleWakeAlarm(appContext, hour, minute, leadMinutes)
         } else {
             StoneAlarmScheduler.cancelWakeAlarm(appContext)
             null
@@ -1055,17 +837,21 @@ class StoneManager(private val appContext: Context) {
             // Try connecting to STONE if not already connected
             if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
                 autoConnectLastOrPaired()
-                repeat(16) {
-                    if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) return@repeat
-                    delay(500L)
+                var waited = 0
+                while (waited < 8_000 && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                    delay(250L)
+                    waited += 250
                 }
             }
 
+            val targetBright = _state.value.alarmTargetBrightness.coerceIn(20, 100)
+            // AlarmManager fires at (wake time − ramp): the lamp ramps up over the whole lead time
+            // and the phone's alarm ringtone starts when the wake time is reached.
+            val fadeSec = _state.value.alarmFadeSeconds.coerceIn(15, 900)
+            val steps = (fadeSec / 5).coerceIn(12, 180)
+            val stepDelay = (fadeSec * 1000L) / steps
+
             if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-                val targetBright = cur.alarmTargetBrightness.coerceIn(20, 100)
-                val fadeSec = cur.alarmFadeSeconds.coerceIn(10, 120)
-                val steps = 20
-                val stepDelay = (fadeSec * 1000L) / steps
                 send(
                     AlphaSpeakCodec.setRunMoodLightRun(5, MoodColorType.SOLID, 255, 130, 45),
                     "ALARM_SUNRISE_START"
@@ -1085,10 +871,15 @@ class StoneManager(private val appContext: Context) {
                         lampGreen = g,
                         lampBlue = blue
                     )
-                    send(AlphaSpeakCodec.setRunMoodLightRun(b, MoodColorType.SOLID, r, g, blue))
+                    send(
+                        AlphaSpeakCodec.setRunMoodLightRun(b, MoodColorType.SOLID, r, g, blue),
+                        "ALARM_SUNRISE($b%)"
+                    )
                     delay(stepDelay)
                 }
             }
+            // At the wake time StoneService itself starts the ringtone (it owns the timer while the
+            // alarm is running), so no background service start is needed from here.
         }
     }
 
@@ -1115,10 +906,11 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun startSleepTimer() {
-        val totalSec = (_state.value.sleepMinutes * 60).coerceAtLeast(30)
-        val fadeSec = _state.value.sleepFadeSeconds.coerceIn(10, totalSec)
+        val cur = _state.value
+        val totalSec = (cur.sleepMinutes * 60).coerceAtLeast(30)
+        val fadeSec = cur.sleepFadeSeconds.coerceIn(10, totalSec)
         sleepTimerJob?.cancel()
-        _state.value = _state.value.copy(
+        _state.value = cur.copy(
             sleepTimer = SleepTimerState(
                 isActive = true,
                 totalSeconds = totalSec,
@@ -1130,12 +922,13 @@ class StoneManager(private val appContext: Context) {
 
         sleepTimerJob = scope.launch {
             val startVolume = _state.value.volume
-            val startBrightness = _state.value.lampBrightness
+            val startBrightness = _state.value.lampBrightness.coerceAtLeast(1)
             var remaining = totalSec
 
             while (isActive && remaining > 0) {
                 delay(1000L)
                 remaining--
+                val elapsed = totalSec - remaining
                 val fading = remaining <= fadeSec
                 _state.value = _state.value.copy(
                     sleepTimer = SleepTimerState(
@@ -1146,18 +939,41 @@ class StoneManager(private val appContext: Context) {
                     )
                 )
 
-                if (fading && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-                    val ratio = remaining.toFloat() / fadeSec.toFloat()
-                    // Throttle fade updates every 3 seconds to avoid SPP congestion
-                    if (remaining % 3 == 0 || remaining == 0) {
+                if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                    // Web 수면 디밍: the STONE lamp dims over the whole sleep window
+                    // (amber → deep red), while the speaker volume fades in the last fadeSec.
+                    // A running sunrise owns the lamp, so the dim step yields to it.
+                    if (elapsed % 4 == 0 && _state.value.lampOn && !_state.value.isAlarmRinging) {
+                        val progress = (elapsed.toFloat() / totalSec).coerceIn(0f, 1f)
+                        val nextBright = (startBrightness * (1f - progress)).roundToInt()
+                            .coerceIn(1, startBrightness)
+                        val r = (255f - progress * 45f).roundToInt().coerceIn(0, 255)
+                        val g = (145f * (1f - progress).coerceAtLeast(0f).pow(1.4f)).roundToInt().coerceIn(0, 255)
+                        val b = (52f * (1f - progress).coerceAtLeast(0f).pow(2.0f)).roundToInt().coerceIn(0, 255)
+                        _state.value = _state.value.copy(
+                            lampOn = true,
+                            lampPattern = MoodColorType.SOLID,
+                            lampBrightness = nextBright,
+                            lampRed = r,
+                            lampGreen = g,
+                            lampBlue = b
+                        )
+                        send(
+                            AlphaSpeakCodec.setRunMoodLightRun(nextBright, MoodColorType.SOLID, r, g, b),
+                            "SLEEP_DIM(B=$nextBright, RGB=$r,$g,$b)"
+                        )
+                    }
+
+                    // Throttle the volume fade every 3 seconds to avoid SPP congestion
+                    if (fading && (remaining % 3 == 0 || remaining == 0)) {
+                        val ratio = remaining.toFloat() / fadeSec.toFloat()
                         val nextVol = (startVolume * ratio).roundToInt().coerceIn(0, startVolume)
-                        val nextBright = (startBrightness * ratio).roundToInt().coerceIn(0, startBrightness)
-                        _state.value = _state.value.copy(volume = nextVol, lampBrightness = nextBright)
-                        send(AlphaSpeakCodec.setVolume(nextVol), "SLEEP_FADE_VOL($nextVol)")
+                        _state.value = _state.value.copy(
+                            volume = nextVol,
+                            isMuted = nextVol == 0
+                        )
                         delay(40)
-                        if (_state.value.lampOn && nextBright > 0) {
-                            send(AlphaSpeakCodec.setMoodBrightness(nextBright), "SLEEP_FADE_LAMP($nextBright)")
-                        }
+                        send(AlphaSpeakCodec.setVolume(nextVol), "SLEEP_FADE_VOL($nextVol)")
                     }
                 }
             }
@@ -1176,6 +992,13 @@ class StoneManager(private val appContext: Context) {
     }
 
     private suspend fun finishSleepTimer() {
+        // A sunrise wake sequence is running: leave the lamp and the Bluetooth link to it and only
+        // close the sleep timer, so the two timers can be armed and run at the same time.
+        if (_state.value.isAlarmRinging) {
+            _state.value = _state.value.copy(sleepTimer = SleepTimerState())
+            updateServiceNotificationState()
+            return
+        }
         pauseSystemMediaPlayback()
         if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
             send(AlphaSpeakCodec.setRunMoodLightStop(), "SLEEP_STOP_LAMP")
@@ -1237,6 +1060,17 @@ class StoneManager(private val appContext: Context) {
     fun testWelcomeEffect(type: WelcomeLightType = _state.value.nfcWelcomeLight) {
         scope.launch {
             triggerWelcomeEffect(type, _state.value.nfcWelcomeSoundEnabled)
+        }
+    }
+
+    /** 기기 tab 알람 라이팅: preview one of the 7 hardware alert colours. */
+    fun testAlertEffect(color: AlertColorType) {
+        scope.launch {
+            if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                send(AlphaSpeakCodec.setRunAlertReady(), "ALERT_READY")
+                delay(50)
+                send(AlphaSpeakCodec.setRunAlertRun(2, color), "ALERT_RUN(${color.name})")
+            }
         }
     }
 
@@ -1316,7 +1150,7 @@ class StoneManager(private val appContext: Context) {
     private fun updateServiceNotificationState() {
         val cur = _state.value
         val intent = Intent(appContext, StoneService::class.java).apply {
-            action = if (cur.visualizer.isRunning || cur.sleepTimer.isActive || cur.isAlarmRinging) {
+            action = if (cur.sleepTimer.isActive || cur.isAlarmRinging) {
                 StoneService.ACTION_SYNC_NOTIFICATION
             } else {
                 StoneService.ACTION_STOP_FOREGROUND_IF_IDLE
@@ -1328,11 +1162,5 @@ class StoneManager(private val appContext: Context) {
     private companion object {
         /** How often the play/pause button state is refreshed. */
         const val MEDIA_POLL_MS = 2_500L
-
-        /** How often the wireless-charging + playback rule is checked. */
-        const val AUTO_MOOD_POLL_MS = 1_000L
-
-        /** Minimum gap between two automatic start attempts (e.g. while audio is starting up). */
-        const val AUTO_MOOD_RETRY_MS = 15_000L
     }
 }

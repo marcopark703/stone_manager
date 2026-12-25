@@ -1,7 +1,6 @@
 package com.pantech.stonemanager.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,8 +29,6 @@ import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -39,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -82,7 +78,7 @@ fun DeviceConnectionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.cardGlassElevated,
+        containerColor = palette.canvas,
         contentColor = palette.textPrimary
     ) {
         Column(
@@ -106,7 +102,7 @@ fun DeviceConnectionSheet(
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "GAIA SPP · 표준 SPP 자동 선택",
+                        text = "스톤을 찾아 블루투스로 연결합니다",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
@@ -121,7 +117,7 @@ fun DeviceConnectionSheet(
             if (!permissions.bluetoothGranted) {
                 PermissionWarningBanner(
                     title = "블루투스 권한이 필요합니다",
-                    description = "Android 12+ 기기에서 스톤(SL-100)을 검색하고 SPP로 연결하려면 근처 기기 권한이 필요합니다.",
+                    description = "스톤을 검색해 연결하려면 근처 기기 권한이 필요합니다.",
                     actionLabel = "권한 허용",
                     onAction = onRequestPermissions,
                     onSettings = { StonePermissions.openAppSettings(context) }
@@ -133,34 +129,20 @@ fun DeviceConnectionSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
+                    TintedButton(
+                        text = if (state.isScanning) "검색 중지" else "주변 기기 검색",
                         onClick = onToggleScan,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.isScanning) palette.accentRed else palette.accentBlue,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(14.dp),
+                        tint = if (state.isScanning) palette.accentRed else palette.accentBlue,
+                        icon = Icons.Rounded.BluetoothSearching,
+                        filled = true,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.BluetoothSearching,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (state.isScanning) "검색 중지" else "주변 기기 검색")
-                    }
+                    )
 
-                    OutlinedButton(
+                    TintedButton(
+                        text = "새로고침",
                         onClick = onRefreshDevices,
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "페어링 목록 새로고침",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                        tint = palette.accentBlue
+                    )
                 }
 
                 // Device list
@@ -230,7 +212,7 @@ fun DeviceConnectionSheet(
             // Audio output routing: STONE speaker (A2DP) vs lamp-only
             SectionHeader(
                 title = "오디오 출력",
-                subtitle = "제어 링크(GAIA)와 별개로, 폰 소리를 어디로 낼지 정합니다"
+                subtitle = "폰 소리를 스톤으로 낼지 정합니다"
             )
 
             GlassCard(contentPadding = 14.dp) {
@@ -238,7 +220,7 @@ fun DeviceConnectionSheet(
                     mode = AudioOutputMode.STONE_A2DP,
                     selected = state.audioOutputMode == AudioOutputMode.STONE_A2DP,
                     title = "스톤 오디오 함께 연결",
-                    description = "연결 시 스톤 스피커(A2DP)도 함께 붙여 음악이 스톤으로 나갑니다. Android가 막으면 아래에서 블루투스 설정으로 안내합니다.",
+                    description = "연결하면 음악이 스톤 스피커로 나갑니다. 휴대폰이 막으면 아래에서 블루투스 설정으로 안내합니다.",
                     onClick = { onUpdateAudioOutputMode(AudioOutputMode.STONE_A2DP) }
                 )
                 HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 10.dp))
@@ -246,7 +228,7 @@ fun DeviceConnectionSheet(
                     mode = AudioOutputMode.LAMP_ONLY,
                     selected = state.audioOutputMode == AudioOutputMode.LAMP_ONLY,
                     title = "무드등·충전 전용 (다른 스피커 재생)",
-                    description = "A2DP를 강제하지 않습니다. 폰이나 다른 블루투스 스피커로 음악을 재생하면서 스톤은 비주얼라이저 무드등과 충전만 담당합니다.",
+                    description = "음악은 폰이나 다른 스피커로 듣고, 스톤은 무드등과 충전만 담당합니다.",
                     onClick = { onUpdateAudioOutputMode(AudioOutputMode.LAMP_ONLY) }
                 )
 
@@ -275,10 +257,10 @@ fun DeviceConnectionSheet(
                         text = buildString {
                             when {
                                 state.audioOutputMode == AudioOutputMode.LAMP_ONLY ->
-                                    append("무드등·충전 전용 모드 — 음악은 다른 기기로 재생합니다")
-                                state.isA2dpConnected -> append("A2DP 오디오 연결됨 (스톤 스피커)")
-                                state.isA2dpConnecting -> append("A2DP 연결 시도 중…")
-                                else -> append("A2DP 오디오 미연결")
+                                    append("무드등·충전 전용 — 음악은 다른 기기로 재생합니다")
+                                state.isA2dpConnected -> append("스톤 스피커 연결됨")
+                                state.isA2dpConnecting -> append("스톤 스피커 연결 중…")
+                                else -> append("스톤 스피커 미연결")
                             }
                             state.a2dpMessage?.takeIf { state.audioOutputMode == AudioOutputMode.STONE_A2DP }?.let {
                                 append("\n")
@@ -294,25 +276,18 @@ fun DeviceConnectionSheet(
                 if (state.audioOutputMode == AudioOutputMode.STONE_A2DP && !state.isA2dpConnected) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = onRetryA2dp, shape = RoundedCornerShape(12.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("다시 시도", color = palette.textPrimary)
-                        }
-                        Button(
+                        TintedButton(
+                            text = "다시 시도",
+                            onClick = onRetryA2dp,
+                            tint = palette.accentBlue,
+                            icon = Icons.Rounded.Refresh
+                        )
+                        TintedButton(
+                            text = "블루투스 설정",
                             onClick = { StonePermissions.openBluetoothSettings(context) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accentBlue,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("블루투스 설정")
-                        }
+                            tint = palette.accentBlue,
+                            filled = true
+                        )
                     }
                 }
             }
@@ -320,13 +295,12 @@ fun DeviceConnectionSheet(
             // Permissions checklist
             SectionHeader(
                 title = "런타임 권한 상태",
-                subtitle = "비주얼라이저, 예약 알람, NFC 웰컴 기능을 위해 확인하세요"
+                subtitle = "블루투스 제어, 예약 알람, NFC 웰컴 기능을 위해 확인하세요"
             )
-
             GlassCard(contentPadding = 14.dp) {
                 PermissionRow(
                     icon = Icons.Rounded.Bluetooth,
-                    title = "근처 블루투스 기기 (CONNECT / SCAN)",
+                    title = "근처 블루투스 기기",
                     granted = permissions.bluetoothGranted,
                     hint = if (permissions.bluetoothGranted) "허용됨" else "거부됨 — 스톤 제어에 필수",
                     onFix = onRequestPermissions,
@@ -334,17 +308,8 @@ fun DeviceConnectionSheet(
                 )
                 HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
                 PermissionRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    title = "오디오 출력 분석 (RECORD_AUDIO)",
-                    granted = permissions.recordAudioGranted,
-                    hint = if (permissions.recordAudioGranted) "허용됨 — Visualizer(0) 내부 믹스 사용" else "거부됨 — 유튜브 뮤직 비주얼라이저에 필요",
-                    onFix = onRequestPermissions,
-                    onSettings = { StonePermissions.openAppSettings(context) }
-                )
-                HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
-                PermissionRow(
                     icon = Icons.Rounded.Notifications,
-                    title = "알림 표시 (POST_NOTIFICATIONS)",
+                    title = "알림 표시",
                     granted = permissions.notificationsGranted,
                     hint = if (permissions.notificationsGranted) "허용됨" else "거부됨 — 포그라운드 제어 및 알람 안내",
                     onFix = onRequestPermissions,
@@ -353,7 +318,7 @@ fun DeviceConnectionSheet(
                 HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
                 PermissionRow(
                     icon = Icons.Rounded.Alarm,
-                    title = "정확한 알람 (SCHEDULE_EXACT_ALARM)",
+                    title = "정확한 알람",
                     granted = permissions.exactAlarmGranted,
                     hint = if (permissions.exactAlarmGranted) "허용됨" else "설정 필요 — 정확한 시각 무드등 알람",
                     onFix = { StonePermissions.openExactAlarmSettings(context) },
@@ -362,7 +327,7 @@ fun DeviceConnectionSheet(
                 HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
                 PermissionRow(
                     icon = Icons.Rounded.Nfc,
-                    title = "NFC 원터치 태그 (NFC)",
+                    title = "NFC 원터치 태그",
                     granted = permissions.nfcAvailable && permissions.nfcEnabled,
                     hint = when {
                         !permissions.nfcAvailable -> "이 기기는 NFC를 지원하지 않습니다"
@@ -588,15 +553,14 @@ fun PermissionWarningBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.accentAmber.copy(alpha = 0.14f))
-            .border(1.dp, palette.accentAmber.copy(alpha = 0.35f), shape)
+            .background(palette.fillSecondary)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = palette.textPrimary
+            color = palette.accentAmber
         )
         Text(
             text = description,
@@ -604,23 +568,17 @@ fun PermissionWarningBanner(
             color = palette.textSecondary
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+            TintedButton(
+                text = actionLabel,
                 onClick = onAction,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accentAmber,
-                    contentColor = Color.Black
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(actionLabel, fontWeight = FontWeight.SemiBold)
-            }
+                tint = palette.accentAmber
+            )
             if (onSettings != null) {
-                OutlinedButton(
+                TintedButton(
+                    text = "시스템 설정",
                     onClick = onSettings,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("시스템 설정", color = palette.textPrimary)
-                }
+                    tint = palette.accentBlue
+                )
             }
         }
     }

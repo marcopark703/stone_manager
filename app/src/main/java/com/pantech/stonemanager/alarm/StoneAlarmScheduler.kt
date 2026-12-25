@@ -21,13 +21,31 @@ object StoneAlarmScheduler {
         }
     }
 
-    fun scheduleWakeAlarm(context: Context, hour: Int, minute: Int): Long {
+    /**
+     * v2.1.0 sunrise ramp choices: 5 / 10 / 15 minutes (300 / 600 / 900 s).
+     * Values saved by v2.0.x (a fade in seconds) map onto the closest ramp, defaulting to 10 min.
+     */
+    fun rampSecondsFor(seconds: Int): Int = when {
+        seconds >= 750 -> 900
+        seconds >= 450 -> 600
+        seconds >= 240 -> 300
+        else -> 600
+    }
+
+    fun leadMinutesFor(seconds: Int): Int = rampSecondsFor(seconds) / 60
+
+    /**
+     * [hour] and [minute] are the user's wake time. With [leadMinutes] the alarm fires that many
+     * minutes earlier, so the STONE sunrise ramp reaches full warmth exactly at the wake time.
+     */
+    fun scheduleWakeAlarm(context: Context, hour: Int, minute: Int, leadMinutes: Int = 0): Long {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return 0L
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, hour)
             set(Calendar.MINUTE, minute)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
+            if (leadMinutes > 0) add(Calendar.MINUTE, -leadMinutes)
             if (timeInMillis <= System.currentTimeMillis()) {
                 add(Calendar.DAY_OF_YEAR, 1)
             }

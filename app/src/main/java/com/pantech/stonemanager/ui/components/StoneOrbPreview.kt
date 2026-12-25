@@ -52,6 +52,8 @@ fun StoneOrbPreview(
     green: Int,
     blue: Int,
     size: Dp = 180.dp,
+    patternLabel: String? = null,
+    showLabel: Boolean = true,
     onTogglePower: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -193,8 +195,8 @@ fun StoneOrbPreview(
             } else {
                 Brush.radialGradient(
                     colors = listOf(
-                        if (palette.isDark) Color(0xFF2D313B) else Color(0xFFDCDFE6),
-                        if (palette.isDark) Color(0xFF1A1C23) else Color(0xFFC5C9D4)
+                        if (palette.isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA),
+                        if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFD1D1D6)
                     ),
                     center = Offset(cx - baseRadius * 0.2f, cy - baseRadius * 0.2f),
                     radius = baseRadius * 1.35f
@@ -220,24 +222,26 @@ fun StoneOrbPreview(
             // Crisp hairline rim
             drawPath(
                 path = pebblePath,
-                color = if (lampOn) Color.White.copy(alpha = 0.28f) else palette.hairlineBorder,
+                color = if (lampOn) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = if (palette.isDark) 0.06f else 0.5f),
                 style = Stroke(width = 1.5f)
             )
         }
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = if (lampOn) "$brightness%" else "OFF",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (lampOn) Color.White else palette.textSecondary
-            )
-            if (lampOn) {
-                Spacer(modifier = Modifier.height(2.dp))
+            if (showLabel) {
                 Text(
-                    text = pattern.labelKo,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.82f)
+                    text = if (lampOn) "$brightness%" else "OFF",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (lampOn) Color.White else palette.textSecondary
                 )
+                if (lampOn) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = patternLabel ?: pattern.labelKo,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.82f)
+                    )
+                }
             }
         }
     }

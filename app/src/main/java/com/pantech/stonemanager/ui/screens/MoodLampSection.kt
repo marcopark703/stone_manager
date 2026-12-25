@@ -1,242 +1,338 @@
 package com.pantech.stonemanager.ui.screens
 
-import androidx.compose.animation.animateColorAsState
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.protocol.MoodColorType
-import com.pantech.stonemanager.ui.components.ColorDot
-import com.pantech.stonemanager.ui.components.FullRgbColorPicker
+import com.pantech.stonemanager.ui.components.CardLabel
 import com.pantech.stonemanager.ui.components.GlassCard
-import com.pantech.stonemanager.ui.components.SectionHeader
-import com.pantech.stonemanager.ui.components.TactilePillSlider
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
-private data class LampColorPreset(
-    val name: String,
-    val r: Int,
-    val g: Int,
-    val b: Int
+/** The 6 curated swatches from the web app's colour wheel card. */
+private val SWATCHES: List<Triple<Int, Int, Int>> = listOf(
+    Triple(255, 190, 115), // #FFBE73 웜 앰버
+    Triple(255, 232, 200), // #FFE8C8 크림
+    Triple(240, 126, 104), // #F07E68 코랄
+    Triple(126, 192, 168), // #7EC0A8 세이지 민트
+    Triple(118, 162, 238), // #76A2EE 스카이
+    Triple(178, 142, 226)  // #B28EE2 라일락
 )
 
-private val LAMP_COLOR_PRESETS = listOf(
-    LampColorPreset("웜 캔들", 255, 178, 102),
-    LampColorPreset("일출 골드", 255, 138, 61),
-    LampColorPreset("애플 레드", 255, 69, 58),
-    LampColorPreset("오로라 그린", 48, 209, 88),
-    LampColorPreset("딥 오션", 10, 132, 255),
-    LampColorPreset("네온 라일락", 191, 90, 242),
-    LampColorPreset("퓨어 화이트", 245, 247, 255)
+private fun hsl(hue: Float, saturation: Float, lightness: Float): Color =
+    Color(AndroidColor.HSLToColor(floatArrayOf(hue.coerceIn(0f, 360f), saturation, lightness)))
+
+/** Hue ring sweep: 0° red at 3 o'clock, clockwise, matching `atan2` on Android's y-down canvas. */
+private val HUE_SWEEP: List<Color> = listOf(
+    hsl(0f, 0.88f, 0.63f),
+    hsl(60f, 0.88f, 0.63f),
+    hsl(120f, 0.88f, 0.63f),
+    hsl(180f, 0.88f, 0.63f),
+    hsl(240f, 0.88f, 0.63f),
+    hsl(300f, 0.88f, 0.63f),
+    hsl(360f, 0.88f, 0.63f)
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 swatches and the
+ * five built-in firmware patterns. No software colour animations and no EQ / bass / 3D controls —
+ * both were removed from the web app and from the APK.
+ */
 @Composable
 fun MoodLampSection(
     state: StoneUiState,
-    onPowerToggle: (Boolean) -> Unit,
-    onBrightnessChange: (Int, Boolean) -> Unit,
     onPatternSelect: (MoodColorType) -> Unit,
     onColorChange: (Int, Int, Int, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStonePalette.current
-    val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Power + Brightness card
-        GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // Colour wheel card
+        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 0.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (state.lampOn) lampColor.copy(alpha = 0.22f)
-                                else palette.sliderTrack
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PowerSettingsNew,
-                            contentDescription = null,
-                            tint = if (state.lampOn) lampColor else palette.textSecondary
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "무드램프 전원",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = if (state.lampOn) "${state.lampPattern.labelKo} · ${state.lampBrightness}%" else "꺼짐",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
+                HsvWheel(
+                    red = state.lampRed,
+                    green = state.lampGreen,
+                    blue = state.lampBlue,
+                    modeLabel = if (state.lampOn) state.lampPattern.labelKo else "꺼짐",
+                    onColorPreview = { r, g, b -> onColorChange(r, g, b, false) },
+                    onColorCommit = { r, g, b -> onColorChange(r, g, b, true) }
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    SWATCHES.forEach { (r, g, b) ->
+                        val swatch = Color(r, g, b)
+                        val isSelected = state.lampRed == r && state.lampGreen == g && state.lampBlue == b
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(swatch)
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.5.dp,
+                                    color = if (isSelected) palette.deepSage else palette.ink.copy(alpha = 0.2f),
+                                    shape = CircleShape
+                                )
+                                .clickable { onColorChange(r, g, b, true) }
                         )
                     }
                 }
-                Switch(
-                    checked = state.lampOn,
-                    onCheckedChange = onPowerToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accentAmber
-                    )
-                )
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            TactilePillSlider(
-                value = state.lampBrightness,
-                range = 1..100,
-                label = "무드등 밝기",
-                valueText = "${state.lampBrightness}%",
-                icon = Icons.Rounded.Lightbulb,
-                accentColor = if (state.lampOn) lampColor else palette.accentAmber,
-                onValueChange = { onBrightnessChange(it, false) },
-                onValueChangeFinished = { onBrightnessChange(it, true) }
-            )
         }
 
-        // 5 Patterns Card
-        GlassCard {
-            SectionHeader(
-                title = "조명 패턴 (5종)",
-                subtitle = "펌웨어 내장 패턴: SOLID / CANDLE / AURORA / SEA_WAVE / FIREFLY"
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            FlowRow(
+        // Built-in 5 patterns
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "내장 조명 패턴", trailing = "5종")
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 MoodColorType.entries.forEach { pattern ->
                     val selected = state.lampPattern == pattern
-                    val chipBg by animateColorAsState(
-                        targetValue = if (selected) lampColor.copy(alpha = 0.22f) else palette.sliderTrack,
-                        label = "pattern_bg"
-                    )
-                    val borderColor by animateColorAsState(
-                        targetValue = if (selected) lampColor.copy(alpha = 0.7f) else palette.hairlineBorder,
-                        label = "pattern_border"
-                    )
+                    val shape = RoundedCornerShape(14.dp)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(chipBg)
-                            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
-                            .clickable { onPatternSelect(pattern) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(shape)
+                            .background(if (selected) palette.sageSoft else palette.paper)
+                            .border(1.dp, if (selected) palette.sage else palette.border, shape)
+                            .clickable { onPatternSelect(pattern) },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column {
-                            Text(
-                                text = pattern.labelKo,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.textPrimary else palette.textSecondary
-                            )
-                            Text(
-                                text = pattern.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textTertiary
-                            )
-                        }
+                        Text(
+                            text = pattern.labelKo,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) palette.deepSage else palette.ink,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        // Full RGB Color Picker Card
-        GlassCard {
-            SectionHeader(
-                title = "컬러 팔레트",
-                subtitle = "단색(SOLID) 및 기본 색조 RGB 미세 조절",
-                trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = null,
-                            tint = lampColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "#%02X%02X%02X".format(state.lampRed, state.lampGreen, state.lampBlue),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textSecondary
+/**
+ * Circular HSV hue wheel: a sweeping hue ring, a paper inner disc with the live hex + mode, and a
+ * colour indicator dot that rides the ring at the current hue.
+ */
+@Composable
+private fun HsvWheel(
+    red: Int,
+    green: Int,
+    blue: Int,
+    modeLabel: String,
+    onColorPreview: (Int, Int, Int) -> Unit,
+    onColorCommit: (Int, Int, Int) -> Unit
+) {
+    val palette = LocalStonePalette.current
+    val lampColor = Color(red, green, blue)
+    val hsv = remember(red, green, blue) {
+        FloatArray(3).also { AndroidColor.RGBToHSV(red, green, blue, it) }
+    }
+    val hue = if (hsv[1] < 0.05f || hsv[2] < 0.05f) 35f else hsv[0]
+    var wheelPx by remember { mutableFloatStateOf(0f) }
+    val hex = "#%02X%02X%02X".format(red, green, blue)
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        val wheelSize = minOf(296.dp, maxWidth * 0.78f)
+        Box(
+            modifier = Modifier
+                .size(wheelSize)
+                .onSizeChanged { wheelPx = it.width.toFloat().coerceAtLeast(0f) }
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { pos ->
+                            colorAt(pos, wheelPx)?.let { onColorCommit(it[0], it[1], it[2]) }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        var last: IntArray? = null
+                        detectDragGestures(
+                            onDragStart = { pos ->
+                                last = colorAt(pos, wheelPx)
+                                last?.let { onColorPreview(it[0], it[1], it[2]) }
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val c = colorAt(change.position, wheelPx)
+                                if (c != null) {
+                                    last = c
+                                    onColorPreview(c[0], c[1], c[2])
+                                }
+                            },
+                            onDragEnd = {
+                                last?.let { onColorCommit(it[0], it[1], it[2]) }
+                            },
+                            onDragCancel = {
+                                last?.let { onColorCommit(it[0], it[1], it[2]) }
+                            }
                         )
                     }
-                }
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LAMP_COLOR_PRESETS.forEach { preset ->
-                    val isSelected = state.lampRed == preset.r &&
-                        state.lampGreen == preset.g &&
-                        state.lampBlue == preset.b
-                    ColorDot(
-                        color = Color(preset.r, preset.g, preset.b),
-                        selected = isSelected,
-                        onClick = { onColorChange(preset.r, preset.g, preset.b, true) }
+                val outer = size.minDimension * 0.485f
+                val inner = size.minDimension * 0.365f
+                val mid = (outer + inner) / 2f
+                val hub = Offset(size.width / 2f, size.height / 2f)
+                drawCircle(
+                    brush = Brush.sweepGradient(colors = HUE_SWEEP, center = hub),
+                    radius = mid,
+                    center = hub,
+                    style = Stroke(width = outer - inner)
+                )
+                drawCircle(
+                    color = palette.ink.copy(alpha = 0.22f),
+                    radius = outer,
+                    center = hub,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = palette.ink.copy(alpha = 0.22f),
+                    radius = inner,
+                    center = hub,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            // Inner paper disc: live hex + current mode
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxSize(0.64f)
+                    .clip(CircleShape)
+                    .background(palette.paper)
+                    .background(
+                        Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0f to lampColor.copy(alpha = 0.44f),
+                                0.6f to lampColor.copy(alpha = 0.10f),
+                                0.81f to Color.Transparent
+                            )
+                        )
+                    )
+                    .border(1.dp, palette.border, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = hex,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        color = palette.ink,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = modeLabel,
+                        fontSize = 12.sp,
+                        color = palette.muted,
+                        maxLines = 1
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
-            FullRgbColorPicker(
-                red = state.lampRed,
-                green = state.lampGreen,
-                blue = state.lampBlue,
-                onColorPreview = { r, g, b -> onColorChange(r, g, b, false) },
-                onColorCommit = { r, g, b -> onColorChange(r, g, b, true) }
+
+            // Live colour indicator dot on the ring
+            val radiusPx = wheelPx * 0.425f
+            val rad = Math.toRadians(hue.toDouble())
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset {
+                        IntOffset(
+                            (cos(rad) * radiusPx).roundToInt(),
+                            (sin(rad) * radiusPx).roundToInt()
+                        )
+                    }
+                    .size(28.dp)
+                    .shadow(
+                        elevation = 5.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = Color(0x4026211C),
+                        spotColor = Color(0x4026211C)
+                    )
+                    .clip(CircleShape)
+                    .background(lampColor)
+                    .border(3.dp, Color(0xFFFFFDF9), CircleShape)
             )
         }
     }
+}
+
+/** Maps a touch point on the wheel to the web app's `hsl(deg, 85%, 62%)` colour. */
+private fun colorAt(pos: Offset, wheelPx: Float): IntArray? {
+    if (wheelPx <= 0f) return null
+    val center = wheelPx / 2f
+    val dx = pos.x - center
+    val dy = pos.y - center
+    if (dx == 0f && dy == 0f) return null
+    var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    if (deg < 0f) deg += 360f
+    val rgb = AndroidColor.HSLToColor(floatArrayOf(deg, 0.85f, 0.62f))
+    return intArrayOf(AndroidColor.red(rgb), AndroidColor.green(rgb), AndroidColor.blue(rgb))
 }

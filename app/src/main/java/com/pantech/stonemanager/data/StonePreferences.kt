@@ -24,7 +24,7 @@ enum class AudioOutputMode(val labelKo: String) {
     /** Try to also connect the STONE A2DP (speaker) profile when the GAIA link is up. */
     STONE_A2DP("스톤 오디오 함께 연결"),
 
-    /** Never force A2DP: the STONE only runs the visualizer lamp and charges. */
+    /** Never force A2DP: the STONE only runs the mood lamp and charges. */
     LAMP_ONLY("무드등·충전 전용");
 
     companion object {
@@ -43,12 +43,15 @@ data class StonePersistedSettings(
     val lampGreen: Int = 180,
     val lampBlue: Int = 110,
     val volume: Int = 15,
+    /** Level to come back to when the user unmutes, kept across app restarts. */
+    val volumeRestore: Int = 8,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.STONE_A2DP,
     val alarmEnabled: Boolean = false,
     val alarmHour: Int = 7,
     val alarmMinute: Int = 30,
-    val alarmFadeSeconds: Int = 45,
-    val alarmTargetBrightness: Int = 85,
+    /** v2.1.0: sunrise ramp in seconds — 300 / 600 / 900 (5 / 10 / 15 min before the wake time). */
+    val alarmFadeSeconds: Int = 600,
+    val alarmTargetBrightness: Int = 100,
     val alarmRingtoneUri: String = "",
     val sleepMinutes: Int = 30,
     val sleepFadeSeconds: Int = 60,
@@ -56,7 +59,6 @@ data class StonePersistedSettings(
     val nfcWelcomeEnabled: Boolean = true,
     val nfcWelcomeLight: WelcomeLightType = WelcomeLightType.FIREFLY,
     val nfcWelcomeSoundEnabled: Boolean = true,
-    val autoMoodOnWirelessCharge: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.DARK
 )
 
@@ -71,6 +73,7 @@ class StonePreferences(private val context: Context) {
         val LAMP_G = intPreferencesKey("lamp_g")
         val LAMP_B = intPreferencesKey("lamp_b")
         val VOLUME = intPreferencesKey("volume")
+        val VOLUME_RESTORE = intPreferencesKey("volume_restore")
         val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val ALARM_ENABLED = booleanPreferencesKey("alarm_enabled")
         val ALARM_HOUR = intPreferencesKey("alarm_hour")
@@ -84,7 +87,6 @@ class StonePreferences(private val context: Context) {
         val NFC_WELCOME_ENABLED = booleanPreferencesKey("nfc_welcome_enabled")
         val NFC_WELCOME_LIGHT = intPreferencesKey("nfc_welcome_light")
         val NFC_WELCOME_SOUND = booleanPreferencesKey("nfc_welcome_sound")
-        val AUTO_MOOD_WIRELESS = booleanPreferencesKey("auto_mood_wireless_charge")
         val THEME_PREF = stringPreferencesKey("theme_pref")
     }
 
@@ -99,12 +101,13 @@ class StonePreferences(private val context: Context) {
             lampGreen = p[Keys.LAMP_G] ?: 180,
             lampBlue = p[Keys.LAMP_B] ?: 110,
             volume = p[Keys.VOLUME] ?: 15,
+            volumeRestore = p[Keys.VOLUME_RESTORE] ?: 8,
             audioOutputMode = AudioOutputMode.fromKey(p[Keys.AUDIO_OUTPUT_MODE]),
             alarmEnabled = p[Keys.ALARM_ENABLED] ?: false,
             alarmHour = p[Keys.ALARM_HOUR] ?: 7,
             alarmMinute = p[Keys.ALARM_MINUTE] ?: 30,
-            alarmFadeSeconds = p[Keys.ALARM_FADE_SEC] ?: 45,
-            alarmTargetBrightness = p[Keys.ALARM_TARGET_BRIGHT] ?: 85,
+            alarmFadeSeconds = p[Keys.ALARM_FADE_SEC] ?: 600,
+            alarmTargetBrightness = p[Keys.ALARM_TARGET_BRIGHT] ?: 100,
             alarmRingtoneUri = p[Keys.ALARM_RINGTONE_URI] ?: "",
             sleepMinutes = p[Keys.SLEEP_MINUTES] ?: 30,
             sleepFadeSeconds = p[Keys.SLEEP_FADE_SEC] ?: 60,
@@ -113,7 +116,6 @@ class StonePreferences(private val context: Context) {
             nfcWelcomeLight = WelcomeLightType.fromWireValue(p[Keys.NFC_WELCOME_LIGHT] ?: 2)
                 ?: WelcomeLightType.FIREFLY,
             nfcWelcomeSoundEnabled = p[Keys.NFC_WELCOME_SOUND] ?: true,
-            autoMoodOnWirelessCharge = p[Keys.AUTO_MOOD_WIRELESS] ?: true,
             themePreference = runCatching {
                 ThemePreference.valueOf(p[Keys.THEME_PREF] ?: ThemePreference.DARK.name)
             }.getOrDefault(ThemePreference.DARK)
@@ -145,8 +147,11 @@ class StonePreferences(private val context: Context) {
         }
     }
 
-    suspend fun saveVolume(volume: Int) {
-        context.stoneDataStore.edit { it[Keys.VOLUME] = volume }
+    suspend fun saveVolume(volume: Int, restoreVolume: Int = volume) {
+        context.stoneDataStore.edit {
+            it[Keys.VOLUME] = volume
+            it[Keys.VOLUME_RESTORE] = restoreVolume.coerceIn(1, 30)
+        }
     }
 
     suspend fun saveAudioOutputMode(mode: AudioOutputMode) {
@@ -185,10 +190,6 @@ class StonePreferences(private val context: Context) {
             it[Keys.NFC_WELCOME_LIGHT] = light.wireValue
             it[Keys.NFC_WELCOME_SOUND] = soundEnabled
         }
-    }
-
-    suspend fun saveAutoMoodOnWirelessCharge(enabled: Boolean) {
-        context.stoneDataStore.edit { it[Keys.AUTO_MOOD_WIRELESS] = enabled }
     }
 
     suspend fun saveThemePreference(pref: ThemePreference) {
