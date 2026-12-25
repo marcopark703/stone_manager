@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.protocol.MoodColorType
 import com.pantech.stonemanager.ui.components.CardLabel
@@ -62,7 +63,7 @@ private val SWATCHES: List<Triple<Int, Int, Int>> = listOf(
 )
 
 private fun hsl(hue: Float, saturation: Float, lightness: Float): Color =
-    Color(AndroidColor.HSLToColor(floatArrayOf(hue.coerceIn(0f, 360f), saturation, lightness)))
+    Color(ColorUtils.HSLToColor(floatArrayOf(hue.coerceIn(0f, 360f), saturation, lightness)))
 
 /** Hue ring sweep: 0° red at 3 o'clock, clockwise, matching `atan2` on Android's y-down canvas. */
 private val HUE_SWEEP: List<Color> = listOf(
@@ -333,6 +334,6 @@ private fun colorAt(pos: Offset, wheelPx: Float): IntArray? {
     if (dx == 0f && dy == 0f) return null
     var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
     if (deg < 0f) deg += 360f
-    val rgb = AndroidColor.HSLToColor(floatArrayOf(deg, 0.85f, 0.62f))
+    val rgb = ColorUtils.HSLToColor(floatArrayOf(deg, 0.85f, 0.62f))
     return intArrayOf(AndroidColor.red(rgb), AndroidColor.green(rgb), AndroidColor.blue(rgb))
 }

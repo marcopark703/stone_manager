@@ -153,7 +153,7 @@ fun ScheduleSection(
             Spacer(modifier = Modifier.height(14.dp))
 
             PillActionButton(
-                text = if (sleep.isActive) "수면 디밍 중지 ($sleepLeftMin분 남음)" else "수면 디밍 시작",
+                text = if (sleep.isActive) "수면 디밍 중지 (${sleepLeftMin}분 남음)" else "수면 디밍 시작",
                 onClick = { if (sleep.isActive) onCancelSleep() else onStartSleep() },
                 filled = true
             )
