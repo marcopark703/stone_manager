@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,9 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.pantech.stonemanager.StoneUiState
+import com.pantech.stonemanager.protocol.AlertColorType
 import com.pantech.stonemanager.protocol.MoodColorType
+import com.pantech.stonemanager.protocol.WelcomeLightType
+import com.pantech.stonemanager.ui.components.BrassPillSwitch
 import com.pantech.stonemanager.ui.components.CardLabel
 import com.pantech.stonemanager.ui.components.GlassCard
+import com.pantech.stonemanager.ui.components.SoftButton
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -77,15 +83,20 @@ private val HUE_SWEEP: List<Color> = listOf(
 )
 
 /**
- * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 swatches and the
- * five built-in firmware patterns. No software colour animations and no EQ / bass / 3D controls —
- * both were removed from the web app and from the APK.
+ * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 swatches, the
+ * five built-in firmware patterns, and (v2.1.1) the hardware lighting effects: welcome lighting
+ * (3 modes + welcome sound) and alert lighting (7 colours). No software colour animations and no
+ * EQ / bass / 3D controls — both were removed from the web app and from the APK.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MoodLampSection(
     state: StoneUiState,
     onPatternSelect: (MoodColorType) -> Unit,
     onColorChange: (Int, Int, Int, Boolean) -> Unit,
+    onUpdateNfcConfig: (enabled: Boolean, light: WelcomeLightType, soundEnabled: Boolean) -> Unit,
+    onTestWelcome: (WelcomeLightType) -> Unit,
+    onTestAlert: (AlertColorType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStonePalette.current
@@ -163,6 +174,66 @@ fun MoodLampSection(
                             softWrap = false
                         )
                     }
+                }
+            }
+        }
+
+        // 웰컴 라이팅 (하드웨어 웰컴 효과 3종 + 웰컴 사운드)
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "웰컴 라이팅", trailing = "3종")
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                WelcomeLightType.entries.forEach { light ->
+                    SoftButton(
+                        text = light.labelKo,
+                        selected = state.nfcWelcomeLight == light,
+                        onClick = {
+                            onUpdateNfcConfig(state.nfcWelcomeEnabled, light, state.nfcWelcomeSoundEnabled)
+                            onTestWelcome(light)
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "웰컴 사운드",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                BrassPillSwitch(
+                    checked = state.nfcWelcomeSoundEnabled,
+                    onCheckedChange = {
+                        onUpdateNfcConfig(state.nfcWelcomeEnabled, state.nfcWelcomeLight, it)
+                    },
+                    contentDescription = "웰컴 사운드"
+                )
+            }
+        }
+
+        // 알람 라이팅 (하드웨어 알림 색 7종)
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            CardLabel(title = "알람 라이팅", trailing = "7색")
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                AlertColorType.entries.forEach { color ->
+                    SoftButton(
+                        text = color.labelKo,
+                        onClick = { onTestAlert(color) }
+                    )
                 }
             }
         }

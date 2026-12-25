@@ -32,12 +32,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,10 +48,7 @@ import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -76,13 +74,12 @@ import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.permissions.PermissionSnapshot
 import com.pantech.stonemanager.ui.components.BrassPillSwitch
-import com.pantech.stonemanager.ui.components.DeviceConnectionSheet
 import com.pantech.stonemanager.ui.components.PhoneBatteryState
 import com.pantech.stonemanager.ui.components.TactileKnobSlider
 import com.pantech.stonemanager.ui.components.rememberPhoneBatteryState
-import com.pantech.stonemanager.ui.screens.DiagnosticsAndNfcSection
 import com.pantech.stonemanager.ui.screens.MoodLampSection
 import com.pantech.stonemanager.ui.screens.ScheduleSection
+import com.pantech.stonemanager.ui.screens.SettingsSection
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
 import com.pantech.stonemanager.ui.theme.StoneTheme
 import kotlinx.coroutines.launch
@@ -92,18 +89,18 @@ private enum class StoneTab(
     val label: String,
     val icon: ImageVector
 ) {
-    CONTROL("제어", Icons.Rounded.Tune),
+    HOME("홈", Icons.Rounded.Home),
     AMBIENT("조명", Icons.Rounded.Lightbulb),
     TIMER("타이머", Icons.Rounded.Timer),
-    DEVICE("기기", Icons.Rounded.Speaker)
+    SETTINGS("설정", Icons.Rounded.Settings)
 }
 
 private val ShellMaxWidth = 520.dp
 
 /**
- * STONE Manager v2.1.0 — the final web app (`novabossa/stone/index.html`, v1.5) ported onto the
- * native app: paper palette, 4 fixed bottom tabs (제어 · 조명 · 타이머 · 기기), brass-knob sliders,
- * a live HSV wheel, and the APK-only wireless-charging capsule on the STONE photo.
+ * STONE Manager v2.1.1 — the hanji-paper 4-tab UI (홈 · 조명 · 타이머 · 설정): a minimal top header
+ * (STONE + status dot, a ↻ reconnect icon only while disconnected, and the Power button), brass-knob
+ * sliders, a live HSV wheel with the hardware lighting effects on 조명, and a quiet 설정 tab.
  *
  * Everything underneath is unchanged: StoneBluetoothClient, StoneNfcHandler, StoneService and the
  * AlarmManager wake alarm stay wired exactly as before.
@@ -122,7 +119,6 @@ fun StoneApp(
     // The pager owns the selected tab, so a swipe and a bottom-tab tap always agree.
     val pagerState = rememberPagerState(pageCount = { StoneTab.entries.size })
     val scope = rememberCoroutineScope()
-    var showConnectionSheet by rememberSaveable { mutableStateOf(false) }
 
     StoneTheme(themePreference = state.themePreference) {
         val palette = LocalStonePalette.current
@@ -162,7 +158,7 @@ fun StoneApp(
                 ) {
                     TopHeaderBar(
                         state = state,
-                        onOpenConnectionSheet = { showConnectionSheet = true },
+                        onReconnect = { manager.autoConnectLastOrPaired() },
                         onDismissError = { manager.clearError() },
                         onTogglePower = { manager.setLampPower(!state.lampOn) }
                     )
@@ -175,7 +171,7 @@ fun StoneApp(
                         key = { page -> StoneTab.entries[page].name }
                     ) { page ->
                         when (StoneTab.entries[page]) {
-                            StoneTab.CONTROL -> HomeTab(
+                            StoneTab.HOME -> HomeTab(
                                 state = state,
                                 phoneBattery = phoneBattery,
                                 onBrightnessChange = { value, finished ->
@@ -217,7 +213,12 @@ fun StoneApp(
                                     onPatternSelect = { manager.setLampPattern(it) },
                                     onColorChange = { r, g, b, commit ->
                                         manager.setLampColor(r, g, b, forceImmediate = commit)
-                                    }
+                                    },
+                                    onUpdateNfcConfig = { enabled, light, sound ->
+                                        manager.updateNfcConfig(enabled, light, sound)
+                                    },
+                                    onTestWelcome = { manager.testWelcomeEffect(it) },
+                                    onTestAlert = { manager.testAlertEffect(it) }
                                 )
                             }
 
@@ -238,18 +239,19 @@ fun StoneApp(
                                 )
                             }
 
-                            StoneTab.DEVICE -> TabPageColumn {
-                                DiagnosticsAndNfcSection(
+                            StoneTab.SETTINGS -> TabPageColumn {
+                                SettingsSection(
                                     state = state,
                                     phoneBattery = phoneBattery,
+                                    permissions = permissions,
+                                    onRequestPermissions = onRequestPermissions,
+                                    onRefreshTelemetry = { manager.refreshStatus() },
+                                    onReconnect = { manager.autoConnectLastOrPaired() },
+                                    onConnect = { address -> manager.connect(address) },
+                                    onDisconnect = onUserDisconnect,
                                     onUpdateNfcConfig = { enabled, light, sound ->
                                         manager.updateNfcConfig(enabled, light, sound)
-                                    },
-                                    onTestWelcome = { manager.testWelcomeEffect(it) },
-                                    onTestAlert = { manager.testAlertEffect(it) },
-                                    onRefreshTelemetry = { manager.refreshStatus() },
-                                    onOpenConnection = { showConnectionSheet = true },
-                                    onDisconnect = onUserDisconnect
+                                    }
                                 )
                             }
                         }
@@ -263,28 +265,11 @@ fun StoneApp(
                     }
                 )
             }
-
-            if (showConnectionSheet) {
-                DeviceConnectionSheet(
-                    state = state,
-                    permissions = permissions,
-                    onDismiss = { showConnectionSheet = false },
-                    onRequestPermissions = onRequestPermissions,
-                    onRefreshDevices = { manager.refreshDevices() },
-                    onToggleScan = {
-                        if (state.isScanning) manager.stopScan() else manager.startScan()
-                    },
-                    onConnect = { address -> manager.connect(address) },
-                    onDisconnect = onUserDisconnect,
-                    onUpdateAudioOutputMode = { mode -> manager.setAudioOutputMode(mode) },
-                    onRetryA2dp = { manager.retryA2dpConnection() }
-                )
-            }
         }
     }
 }
 
-/** Scrollable page body shared by the 조명 / 타이머 / 기기 tabs. */
+/** Scrollable page body shared by the 조명 / 타이머 / 설정 tabs. */
 @Composable
 private fun TabPageColumn(content: @Composable () -> Unit) {
     Column(
@@ -301,7 +286,7 @@ private fun TabPageColumn(content: @Composable () -> Unit) {
 @Composable
 private fun TopHeaderBar(
     state: StoneUiState,
-    onOpenConnectionSheet: () -> Unit,
+    onReconnect: () -> Unit,
     onDismissError: () -> Unit,
     onTogglePower: () -> Unit
 ) {
@@ -310,14 +295,23 @@ private fun TopHeaderBar(
         ConnectionStatus.CONNECTED -> palette.ok
         ConnectionStatus.CONNECTING -> palette.brass
         ConnectionStatus.ERROR -> palette.bad
-        ConnectionStatus.DISCONNECTED -> palette.ink.copy(alpha = 0.28f)
+        ConnectionStatus.DISCONNECTED -> palette.muted.copy(alpha = 0.55f)
     }
     val statusLabel = when (state.connectionStatus) {
-        ConnectionStatus.CONNECTED -> "스톤 연결됨"
-        ConnectionStatus.CONNECTING -> "스톤 연결 중..."
+        ConnectionStatus.CONNECTED -> "연결됨"
+        ConnectionStatus.CONNECTING -> "연결 중…"
         ConnectionStatus.ERROR -> "연결 오류"
         ConnectionStatus.DISCONNECTED -> "연결 안 됨"
     }
+    val statusLabelColor = when (state.connectionStatus) {
+        ConnectionStatus.CONNECTED -> palette.ok
+        ConnectionStatus.CONNECTING -> palette.brass
+        ConnectionStatus.ERROR -> palette.bad
+        ConnectionStatus.DISCONNECTED -> palette.muted
+    }
+    // The ↻ reconnect button exists only while there is no link and no attempt in flight.
+    val showReconnect = state.connectionStatus != ConnectionStatus.CONNECTED &&
+        state.connectionStatus != ConnectionStatus.CONNECTING
 
     Column(
         modifier = Modifier
@@ -353,7 +347,12 @@ private fun TopHeaderBar(
                     Text(
                         text = statusLabel,
                         fontSize = 11.5.sp,
-                        color = palette.muted,
+                        fontWeight = if (state.connectionStatus == ConnectionStatus.CONNECTED) {
+                            FontWeight.SemiBold
+                        } else {
+                            FontWeight.Normal
+                        },
+                        color = statusLabelColor,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -363,10 +362,9 @@ private fun TopHeaderBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ConnectPill(
-                    connectionStatus = state.connectionStatus,
-                    onClick = onOpenConnectionSheet
-                )
+                if (showReconnect) {
+                    ReconnectButton(onClick = onReconnect)
+                }
                 PowerButton(
                     isOn = state.lampOn,
                     onClick = onTogglePower
@@ -381,35 +379,22 @@ private fun TopHeaderBar(
 }
 
 @Composable
-private fun ConnectPill(
-    connectionStatus: ConnectionStatus,
-    onClick: () -> Unit
-) {
+private fun ReconnectButton(onClick: () -> Unit) {
     val palette = LocalStonePalette.current
-    val connected = connectionStatus == ConnectionStatus.CONNECTED
-    val connecting = connectionStatus == ConnectionStatus.CONNECTING
-    val shape = RoundedCornerShape(50)
     Box(
         modifier = Modifier
-            .height(36.dp)
-            .clip(shape)
-            .background(if (connected) palette.ok.copy(alpha = 0.10f) else palette.card)
-            .border(1.dp, if (connected) palette.ok else palette.ink.copy(alpha = 0.28f), shape)
-            .clickable(enabled = !connecting, onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(palette.card)
+            .border(1.3.dp, palette.ink.copy(alpha = 0.28f), CircleShape)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = when {
-                connected -> "연결됨"
-                connecting -> "연결 중"
-                else -> "연결하기"
-            },
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (connected) Color(0xFF365038) else palette.ink,
-            maxLines = 1,
-            softWrap = false
+        Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = "다시 연결",
+            tint = palette.ink,
+            modifier = Modifier.size(17.dp)
         )
     }
 }
@@ -495,6 +480,9 @@ private fun BottomTabBar(
         ) {
             StoneTab.entries.forEachIndexed { index, tab ->
                 val selected = index == selectedIndex
+                // Active tab: solid Ink + bold label with a Sage accent bar. Inactive tabs sit far
+                // back (40% ink) so the selected one reads at a glance.
+                val contentColor = if (selected) palette.ink else palette.ink.copy(alpha = 0.40f)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -513,14 +501,14 @@ private fun BottomTabBar(
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = null,
-                            tint = if (selected) palette.deepSage else palette.muted,
-                            modifier = Modifier.size(21.dp)
+                            tint = contentColor,
+                            modifier = Modifier.size(22.dp)
                         )
                         Text(
                             text = tab.label,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) palette.deepSage else palette.muted,
+                            color = contentColor,
                             maxLines = 1
                         )
                     }
@@ -528,9 +516,9 @@ private fun BottomTabBar(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 5.dp)
-                                .size(5.dp)
-                                .clip(CircleShape)
+                                .padding(top = 7.dp)
+                                .size(width = 20.dp, height = 3.dp)
+                                .clip(RoundedCornerShape(50))
                                 .background(palette.sage)
                         )
                     }
