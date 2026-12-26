@@ -1,4 +1,4 @@
-# STONE Manager
+# STONE
 
 팬택 스카이 스톤(SKY STONE, SL-100) 무선충전 스피커를 안드로이드에서 블루투스로 제어하는 앱.
 
@@ -11,8 +11,8 @@
 
 ## 현재 APK 받기
 
-- 다운로드: https://github.com/marcopark703/stone_manager/raw/main/pantech-stone-manager-patched-marco.apk
-  (2026-12-09 업로드 기준, 중간 테스트 빌드)
+- 다운로드: https://github.com/marcopark703/stone_manager/releases/latest
+  (최신 GitHub Release에 첨부된 APK — 현재 `STONE-v2.2.2-debug.apk`)
 - 설치할 때는 안드로이드 설정에서 '출처를 알 수 없는 앱 설치'를 허용해야 한다.
 
 ## 앞으로 수정·테스트할 것들 (TODO)
@@ -20,9 +20,10 @@
 - [ ] 이퀄라이저(EQ) 동작 테스트 및 튜닝
 - [ ] UI/UX 디자인 다듬기
 - [ ] 충전 상태 표시 개선 — 스톤 충전 표시 외에 내 스마트폰 충전량/배터리(%)도 함께 보기
-- [ ] 최신 변경사항 정리 후 정식 GitHub Release 발행
+- [x] 최신 변경사항 정리 후 정식 GitHub Release 발행
 
 ## 버전 기록
 
+- `2026-12-26`: `v2.2.2` — 앱 이름을 `STONE`으로 변경, 정식 GitHub Release 발행
 - `2026-12-26`: `v2.2.1` — 홈 화면 세로 간격·반응형 정리, 조명 탭 6색 슬롯 저장/편집, 타이머 카드 한 줄 설명 복원, 연결 상태 정리(제어 해제 = GAIA만·A2DP 유지, 끊김 시 웰컴 미리보기 차단, 수동 제어 해제 유지), 귀가 자동 웰컴 토글, 설정 하단(업데이트 확인·만든 곳·오류 신고·FAQ·개발자 응원하기 시트)
 - `2026-12-22`: `v0.1-wip` — 현재 상태 기준선 정리 (README.md 추가, 미완성 안내 및 TODO 기록)

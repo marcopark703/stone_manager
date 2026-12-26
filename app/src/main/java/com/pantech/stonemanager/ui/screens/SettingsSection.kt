@@ -893,7 +893,7 @@ private fun sendErrorReport(context: Context, state: StoneUiState, logText: Stri
         appendLine(logText.ifBlank { "(로그 없음)" })
     }.take(6000)
     val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$SUPPORT_EMAIL")).apply {
-        putExtra(Intent.EXTRA_SUBJECT, "[STONE Manager v${BuildConfig.VERSION_NAME}] 오류 신고")
+        putExtra(Intent.EXTRA_SUBJECT, "[STONE v${BuildConfig.VERSION_NAME}] 오류 신고")
         putExtra(Intent.EXTRA_TEXT, body)
     }
     try {

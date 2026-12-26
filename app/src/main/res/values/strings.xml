@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">STONE Manager</string>
+    <string name="app_name">STONE</string>
     <string name="channel_connection_name">스톤 연결 상태</string>
     <string name="channel_connection_desc">SKY STONE(SL-100) 블루투스 제어와 취침 타이머 상태 알림</string>
     <string name="channel_alarm_name">스톤 기상 알람</string>
