@@ -33,7 +33,7 @@ class ColorSlotsTest {
     @Test
     fun `hex and rgb conversions use uppercase six digit values`() {
         assertEquals("FFBE73", ColorSlots.hexOf(255, 190, 115))
-        assertEquals("FFFFFF", ColorSlots.hexOf(999, 255, -5))
+        assertEquals("FFFF00", ColorSlots.hexOf(999, 255, -5))
         assertEquals(Triple(255, 190, 115), ColorSlots.rgbOf("#ffbe73"))
         assertEquals(null, ColorSlots.rgbOf(""))
         assertNull(ColorSlots.rgbOf("not-a-color"))
