@@ -51,6 +51,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.ColorUtils
 import com.pantech.stonemanager.StoneUiState
 import com.pantech.stonemanager.bluetooth.ConnectionStatus
 import com.pantech.stonemanager.data.ColorSlots
@@ -72,29 +72,26 @@ import com.pantech.stonemanager.ui.components.SoftButton
 import com.pantech.stonemanager.ui.theme.LocalStonePalette
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Converts an HSL triple (0–360° hue, 0–1 saturation, 0–1 lightness) to a Compose Color. */
-private fun hsl(hue: Float, saturation: Float, lightness: Float): Color =
-    Color(ColorUtils.HSLToColor(floatArrayOf(hue.coerceIn(0f, 360f), saturation, lightness)))
+/**
+ * v2.2.3 — pure vivid hue sweep (S = 1, V = 1): 0° red at 3 o'clock, clockwise, matching `atan2`
+ * on Android's y-down canvas. The rim is the same red / yellow / green / blue as `알람 라이팅`.
+ */
+private val HUE_SWEEP: List<Color> = listOf(0f, 60f, 120f, 180f, 240f, 300f, 360f).map { hue ->
+    Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+}
 
-/** Hue ring sweep: 0° red at 3 o'clock, clockwise, matching `atan2` on Android's y-down canvas. */
-private val HUE_SWEEP: List<Color> = listOf(
-    hsl(0f, 0.88f, 0.63f),
-    hsl(60f, 0.88f, 0.63f),
-    hsl(120f, 0.88f, 0.63f),
-    hsl(180f, 0.88f, 0.63f),
-    hsl(240f, 0.88f, 0.63f),
-    hsl(300f, 0.88f, 0.63f),
-    hsl(360f, 0.88f, 0.63f)
-)
+/** Colour disk radius as a fraction of the wheel box — leaves a thin paper rim inside it. */
+private const val DISK_RADIUS_FRACTION = 0.485f
 
 /**
- * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 editable saved
- * colour slots underneath it (v2.2.1 — persisted in DataStore, tap applies / long-press or + −
- * saves or clears), the five built-in firmware patterns, and the hardware lighting effects:
- * welcome lighting (3 modes + welcome sound + 귀가 자동 웰컴) and alert lighting (7 colours).
+ * 조명 tab (web `pane-ambient`): the full HSV colour disk, the 6 editable saved colour slots
+ * underneath it (v2.2.1 — persisted in DataStore, tap applies / long-press or + − saves or clears),
+ * the five built-in firmware patterns, and the hardware lighting effects: welcome lighting
+ * (3 modes + welcome sound + 귀가 자동 웰컴) and alert lighting (7 colours).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -326,8 +323,9 @@ fun MoodLampSection(
 }
 
 /**
- * Circular HSV hue wheel: a sweeping hue ring, a paper inner disc with the live hex + mode, and a
- * colour indicator dot that rides the ring at the current hue.
+ * v2.2.3 — full HSV colour disk (replaces the old hue ring + hex hub): pure vivid hues around the
+ * rim (S = 1, V = 1) fading to white at the centre (S = 0), with a tactile selector thumb that
+ * shows the selected colour. No hex text: the thumb's angle is hue and its distance is saturation.
  */
 @Composable
 private fun HsvWheel(
@@ -340,157 +338,167 @@ private fun HsvWheel(
 ) {
     val palette = LocalStonePalette.current
     val lampColor = Color(red, green, blue)
+    // Hue + saturation of the lamp colour (also exact for saved-slot colours) so the thumb sits where
+    // the colour lives inside the disk. Neutral colours have saturation ≈ 0 and keep the thumb centred.
     val hsv = remember(red, green, blue) {
         FloatArray(3).also { AndroidColor.RGBToHSV(red, green, blue, it) }
     }
-    val hue = if (hsv[1] < 0.05f || hsv[2] < 0.05f) 35f else hsv[0]
+    val hue = hsv[0].coerceIn(0f, 360f)
+    val sat = hsv[1].coerceIn(0f, 1f)
     var wheelPx by remember { mutableFloatStateOf(0f) }
-    val hex = "#%02X%02X%02X".format(red, green, blue)
+    val diskRadiusPx = wheelPx * DISK_RADIUS_FRACTION
+    val thumbInsetPx = with(LocalDensity.current) { 15.dp.toPx() }
 
-    BoxWithConstraints(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        val wheelSize = minOf(296.dp, maxWidth * 0.78f)
-        Box(
-            modifier = Modifier
-                .size(wheelSize)
-                .onSizeChanged { wheelPx = it.width.toFloat().coerceAtLeast(0f) }
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
         ) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { pos ->
-                            colorAt(pos, wheelPx)?.let { onColorCommit(it[0], it[1], it[2]) }
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        var last: IntArray? = null
-                        detectDragGestures(
-                            onDragStart = { pos ->
-                                last = colorAt(pos, wheelPx)
-                                last?.let { onColorPreview(it[0], it[1], it[2]) }
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val c = colorAt(change.position, wheelPx)
-                                if (c != null) {
-                                    last = c
-                                    onColorPreview(c[0], c[1], c[2])
-                                }
-                            },
-                            onDragEnd = {
-                                last?.let { onColorCommit(it[0], it[1], it[2]) }
-                            },
-                            onDragCancel = {
-                                last?.let { onColorCommit(it[0], it[1], it[2]) }
-                            }
-                        )
-                    }
-            ) {
-                val outer = size.minDimension * 0.485f
-                val inner = size.minDimension * 0.365f
-                val mid = (outer + inner) / 2f
-                val hub = Offset(size.width / 2f, size.height / 2f)
-                drawCircle(
-                    brush = Brush.sweepGradient(colors = HUE_SWEEP, center = hub),
-                    radius = mid,
-                    center = hub,
-                    style = Stroke(width = outer - inner)
-                )
-                drawCircle(
-                    color = palette.ink.copy(alpha = 0.22f),
-                    radius = outer,
-                    center = hub,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-                drawCircle(
-                    color = palette.ink.copy(alpha = 0.22f),
-                    radius = inner,
-                    center = hub,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-
-            // Inner paper disc: live hex + current mode
+            val wheelSize = minOf(296.dp, maxWidth * 0.78f)
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxSize(0.64f)
-                    .clip(CircleShape)
-                    .background(palette.paper)
-                    .background(
-                        Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0f to lampColor.copy(alpha = 0.44f),
-                                0.6f to lampColor.copy(alpha = 0.10f),
-                                0.81f to Color.Transparent
-                            )
-                        )
-                    )
-                    .border(1.dp, palette.border, CircleShape),
-                contentAlignment = Alignment.Center
+                    .size(wheelSize)
+                    .onSizeChanged { wheelPx = it.width.toFloat().coerceAtLeast(0f) }
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                // Hanji paper rim + soft shadow under the disk
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = Color(0x3326211C),
+                            spotColor = Color(0x3326211C)
+                        )
+                        .clip(CircleShape)
+                        .background(palette.paper)
+                )
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                val c = colorAt(pos, wheelPx)
+                                onColorCommit(c[0], c[1], c[2])
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            var last: IntArray? = null
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    last = colorAt(pos, wheelPx)
+                                    last?.let { onColorPreview(it[0], it[1], it[2]) }
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val c = colorAt(change.position, wheelPx)
+                                    last = c
+                                    onColorPreview(c[0], c[1], c[2])
+                                },
+                                onDragEnd = {
+                                    last?.let { onColorCommit(it[0], it[1], it[2]) }
+                                },
+                                onDragCancel = {
+                                    last?.let { onColorCommit(it[0], it[1], it[2]) }
+                                }
+                            )
+                        }
                 ) {
-                    Text(
-                        text = hex,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp,
-                        color = palette.ink,
-                        maxLines = 1
+                    val hub = Offset(size.width / 2f, size.height / 2f)
+                    val radius = size.minDimension * DISK_RADIUS_FRACTION
+                    // 1) Hues around the rim: pure vivid red → yellow → green → cyan → blue → magenta.
+                    drawCircle(
+                        brush = Brush.sweepGradient(colors = HUE_SWEEP, center = hub),
+                        radius = radius,
+                        center = hub
                     )
-                    Text(
-                        text = modeLabel,
-                        fontSize = 12.sp,
-                        color = palette.muted,
-                        maxLines = 1
+                    // 2) White at the centre fading to transparent at the rim → S = 0 in the centre, S = 1 at the rim.
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White, Color.Transparent),
+                            center = hub,
+                            radius = radius
+                        ),
+                        radius = radius,
+                        center = hub
+                    )
+                    // 3) Crisp ink hairline on the rim.
+                    drawCircle(
+                        color = palette.ink.copy(alpha = 0.16f),
+                        radius = radius,
+                        center = hub,
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                }
+
+                // Tactile selector thumb: shows the picked colour, riding inside the disk at (hue, sat).
+                val innerRadiusPx = (diskRadiusPx - thumbInsetPx).coerceAtLeast(0f)
+                val thumbDistance = innerRadiusPx * sat
+                val rad = Math.toRadians(hue.toDouble())
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (cos(rad) * thumbDistance).roundToInt(),
+                                (sin(rad) * thumbDistance).roundToInt()
+                            )
+                        }
+                        .size(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, palette.ink.copy(alpha = 0.18f), CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .shadow(
+                                elevation = 6.dp,
+                                shape = CircleShape,
+                                clip = false,
+                                ambientColor = Color(0x4026211C),
+                                spotColor = Color(0x4026211C)
+                            )
+                            .clip(CircleShape)
+                            .background(lampColor)
+                            .border(3.dp, Color(0xFFFFFDF9), CircleShape)
                     )
                 }
             }
-
-            // Live colour indicator dot on the ring
-            val radiusPx = wheelPx * 0.425f
-            val rad = Math.toRadians(hue.toDouble())
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset {
-                        IntOffset(
-                            (cos(rad) * radiusPx).roundToInt(),
-                            (sin(rad) * radiusPx).roundToInt()
-                        )
-                    }
-                    .size(28.dp)
-                    .shadow(
-                        elevation = 5.dp,
-                        shape = CircleShape,
-                        clip = false,
-                        ambientColor = Color(0x4026211C),
-                        spotColor = Color(0x4026211C)
-                    )
-                    .clip(CircleShape)
-                    .background(lampColor)
-                    .border(3.dp, Color(0xFFFFFDF9), CircleShape)
-            )
         }
+        Text(
+            text = modeLabel,
+            fontSize = 11.5.sp,
+            color = palette.muted,
+            maxLines = 1
+        )
     }
 }
 
-/** Maps a touch point on the wheel to the web app's `hsl(deg, 85%, 62%)` colour. */
-private fun colorAt(pos: Offset, wheelPx: Float): IntArray? {
-    if (wheelPx <= 0f) return null
+/**
+ * Maps a touch point on the full disk to HSV with V = 1: the pointer angle gives hue and the
+ * distance from the centre (÷ disk radius, clamped to 0–1) gives saturation. The rim is pure vivid
+ * colour, matching the hardware `알람 라이팅` swatches; the centre is white.
+ */
+private fun colorAt(pos: Offset, wheelPx: Float): IntArray {
+    if (wheelPx <= 0f) return intArrayOf(255, 255, 255)
     val center = wheelPx / 2f
+    val radius = (wheelPx * DISK_RADIUS_FRACTION).coerceAtLeast(1f)
     val dx = pos.x - center
     val dy = pos.y - center
-    if (dx == 0f && dy == 0f) return null
-    var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-    if (deg < 0f) deg += 360f
-    val rgb = ColorUtils.HSLToColor(floatArrayOf(deg, 0.85f, 0.62f))
+    var hue = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    if (hue < 0f) hue += 360f
+    val sat = (hypot(dx, dy) / radius).coerceIn(0f, 1f)
+    val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, 1f))
     return intArrayOf(AndroidColor.red(rgb), AndroidColor.green(rgb), AndroidColor.blue(rgb))
 }
 
