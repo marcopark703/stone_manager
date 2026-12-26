@@ -104,10 +104,12 @@ private enum class StoneTab(
 private val ShellMaxWidth = 520.dp
 
 /**
- * STONE Manager v2.2.0 — the hanji-paper 4-tab UI (홈 · 조명 · 타이머 · 설정): a one-row top header
+ * STONE Manager v2.2.1 — the hanji-paper 4-tab UI (홈 · 조명 · 타이머 · 설정): a one-row top header
  * (serif SKY STONE left, ● status + a ↻ reconnect icon only while offline on the right), the real
  * STONE photo tap to toggle the mood light, a slim mini media transport bar beneath it, brass-knob
- * sliders, a live HSV wheel with the hardware lighting effects on 조명, and a quiet 설정 tab.
+ * sliders, a live HSV wheel with 6 editable saved colour slots + the hardware lighting effects on
+ * 조명, and a quiet 설정 tab with an indie-app footer (업데이트 확인 · 만든 곳 · 오류 신고 · FAQ ·
+ * 개발자 응원하기).
  *
  * Everything underneath is unchanged: StoneBluetoothClient, StoneNfcHandler, StoneService and the
  * AlarmManager wake alarm stay wired exactly as before.
@@ -224,8 +226,13 @@ fun StoneApp(
                                     onColorChange = { r, g, b, commit ->
                                         manager.setLampColor(r, g, b, forceImmediate = commit)
                                     },
+                                    onSaveColorSlot = { index -> manager.saveCurrentColorToSlot(index) },
+                                    onClearColorSlot = { index -> manager.clearColorSlot(index) },
                                     onUpdateNfcConfig = { enabled, light, sound ->
                                         manager.updateNfcConfig(enabled, light, sound)
+                                    },
+                                    onUpdateWelcomeHome = { enabled ->
+                                        manager.setWelcomeHomeEnabled(enabled)
                                     },
                                     onTestWelcome = { manager.testWelcomeEffect(it) },
                                     onTestAlert = { manager.testAlertEffect(it) }
@@ -538,166 +545,186 @@ private fun HomeTab(
         label = "stone_photo_lit"
     )
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        // ── Hero: real STONE photo + wireless charging capsule ──
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                val stageWidth = minOf(240.dp, maxWidth * 0.68f)
-                val imageHeight = stageWidth * (441f / 640f)
-                val stageHeight = imageHeight + 34.dp + 22.dp
-                Box(modifier = Modifier.size(stageWidth, stageHeight)) {
-                    val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
-                    // Lamp glow under the stone (fades in/out with `lit`)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 6.dp)
-                            .size(width = stageWidth * 0.79f, height = 110.dp)
-                            .background(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        lampColor.copy(alpha = 0.04f + 0.46f * lit),
-                                        lampColor.copy(alpha = 0.01f + 0.12f * lit),
-                                        Color.Transparent
-                                    )
-                                ),
-                                shape = CircleShape
-                            )
-                    )
-                    // Real SL-100 photo — tap toggles the mood light ON/OFF (v2.2.0)
-                    Image(
-                        painter = painterResource(R.drawable.stone_speaker),
-                        contentDescription = if (state.lampOn) {
-                            "스톤 무드등 켜짐 · 눌러서 끄기"
-                        } else {
-                            "스톤 무드등 꺼짐 · 눌러서 켜기"
-                        },
-                        contentScale = ContentScale.Fit,
-                        colorFilter = ColorFilter.colorMatrix(
-                            ColorMatrix().apply { setToSaturation(0.55f + 0.45f * lit) }
-                        ),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .fillMaxWidth()
-                            .padding(top = 34.dp, bottom = 22.dp)
-                            .clickable(
-                                interactionSource = photoInteraction,
-                                indication = null,
-                                onClickLabel = if (state.lampOn) "무드등 끄기" else "무드등 켜기",
-                                role = Role.Button,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onToggleLamp()
-                                }
-                            )
-                            .alpha(0.62f + 0.38f * lit)
-                    )
-                    // Wireless-charging capsule. It is an absolute overlay inside the photo Box and
-                    // only composed while the phone charges on a wireless pad, so showing or
-                    // hiding it causes 0px of layout shift (wired charging keeps it hidden).
-                    phoneBattery.wirelessBadgeText?.let { badge ->
-                        ChargeBadge(
-                            text = badge,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 4.dp)
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            // v2.2.0 — sleek mini media transport bar in the spot of the old caption
-            MediaTransportRow(
-                isPlaying = state.isMusicPlaying,
-                onPrevious = onMediaPrevious,
-                onPlayPause = onMediaPlayPause,
-                onNext = onMediaNext,
-                compact = true
-            )
-        }
+    // v2.2.1 — v2.2.0 stacked the photo, the sliders and the timer cards at the top of one scroll
+    // column: on tall phones the content hugged the top with an empty tail underneath, and the
+    // volume slider sat right on top of the timer cards. The three groups (photo + mini player /
+    // brass sliders / 수면 디밍 · 일출 기상 cards) now share a viewport-height column with
+    // Arrangement.SpaceBetween, so spare height is spread evenly between them. The small bottom
+    // paddings inside the first two groups keep a minimum gap when height is tight, and the scroll
+    // modifier still takes over on short screens (a weighted Spacer cannot live inside a scroll
+    // column, hence the SpaceBetween approach).
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val viewportHeight = maxHeight
 
-        // ── Tactile brass-knob sliders ──
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            TactileKnobSlider(
-                value = state.lampBrightness,
-                range = 0..100,
-                label = "밝기",
-                valueText = "${state.lampBrightness}%",
-                icon = Icons.Rounded.WbSunny,
-                onValueChange = { value -> onBrightnessChange(value, false) },
-                onValueChangeFinished = { value -> onBrightnessChange(value, true) },
-                contentDescription = "무드등 밝기"
-            )
-            TactileKnobSlider(
-                value = state.volume,
-                range = 0..30,
-                label = "볼륨",
-                valueText = "${state.volume} / 30",
-                icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                onValueChange = { value -> onVolumeChange(value, false) },
-                onValueChangeFinished = { value -> onVolumeChange(value, true) },
-                contentDescription = "스톤 볼륨"
-            )
-        }
+            // ── 1. Main: real STONE photo + wireless charging capsule + compact mini player ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // On short viewports the stage shrinks a little before the page starts scrolling.
+                    val stageWidth = minOf(
+                        240.dp,
+                        maxWidth * 0.68f,
+                        maxOf(170.dp, viewportHeight * 0.36f)
+                    )
+                    val imageHeight = stageWidth * (441f / 640f)
+                    val stageHeight = imageHeight + 34.dp + 22.dp
+                    Box(modifier = Modifier.size(stageWidth, stageHeight)) {
+                        val lampColor = Color(state.lampRed, state.lampGreen, state.lampBlue)
+                        // Lamp glow under the stone (fades in/out with `lit`)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 6.dp)
+                                .size(width = stageWidth * 0.79f, height = 110.dp)
+                                .background(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            lampColor.copy(alpha = 0.04f + 0.46f * lit),
+                                            lampColor.copy(alpha = 0.01f + 0.12f * lit),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                        )
+                        // Real SL-100 photo — tap toggles the mood light ON/OFF (v2.2.0)
+                        Image(
+                            painter = painterResource(R.drawable.stone_speaker),
+                            contentDescription = if (state.lampOn) {
+                                "스톤 무드등 켜짐 · 눌러서 끄기"
+                            } else {
+                                "스톤 무드등 꺼짐 · 눌러서 켜기"
+                            },
+                            contentScale = ContentScale.Fit,
+                            colorFilter = ColorFilter.colorMatrix(
+                                ColorMatrix().apply { setToSaturation(0.55f + 0.45f * lit) }
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .fillMaxWidth()
+                                .padding(top = 34.dp, bottom = 22.dp)
+                                .clickable(
+                                    interactionSource = photoInteraction,
+                                    indication = null,
+                                    onClickLabel = if (state.lampOn) "무드등 끄기" else "무드등 켜기",
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleLamp()
+                                    }
+                                )
+                                .alpha(0.62f + 0.38f * lit)
+                        )
+                        // Wireless-charging capsule. It is an absolute overlay inside the photo Box and
+                        // only composed while the phone charges on a wireless pad, so showing or
+                        // hiding it causes 0px of layout shift (wired charging keeps it hidden).
+                        phoneBattery.wirelessBadgeText?.let { badge ->
+                            ChargeBadge(
+                                text = badge,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                // v2.2.0 — sleek mini media transport bar in the spot of the old caption
+                MediaTransportRow(
+                    isPlaying = state.isMusicPlaying,
+                    onPrevious = onMediaPrevious,
+                    onPlayPause = onMediaPlayPause,
+                    onNext = onMediaNext,
+                    compact = true
+                )
+            }
 
-        // ── Compact ritual cards (both can be ON at the same time) ──
-        val sleep = state.sleepTimer
-        val sleepActive = sleep.isActive
-        val sleepSubtitle = if (sleepActive) {
-            val leftMin = ceil(sleep.remainingSeconds / 60.0).toInt().coerceAtLeast(1)
-            "${leftMin}분 남음 · 밝기 ${state.lampBrightness}%"
-        } else {
-            "${state.sleepMinutes}분 · 서서히 소등"
-        }
-        val rampMinutes = (state.alarmFadeSeconds / 60).coerceAtLeast(1)
-        val wakeTimeText = "%02d:%02d".format(state.alarmHour, state.alarmMinute)
-        val wakeSubtitle = when {
-            state.alarmEnabled && state.isAlarmRinging -> "일출 중 · 밝기 ${state.lampBrightness}%"
-            state.alarmEnabled -> "$wakeTimeText 대기 중"
-            else -> "$wakeTimeText · ${rampMinutes}분 전"
-        }
+            // ── 2. Middle: tactile brass-knob sliders ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                TactileKnobSlider(
+                    value = state.lampBrightness,
+                    range = 0..100,
+                    label = "밝기",
+                    valueText = "${state.lampBrightness}%",
+                    icon = Icons.Rounded.WbSunny,
+                    onValueChange = { value -> onBrightnessChange(value, false) },
+                    onValueChangeFinished = { value -> onBrightnessChange(value, true) },
+                    contentDescription = "무드등 밝기"
+                )
+                TactileKnobSlider(
+                    value = state.volume,
+                    range = 0..30,
+                    label = "볼륨",
+                    valueText = "${state.volume} / 30",
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    onValueChange = { value -> onVolumeChange(value, false) },
+                    onValueChangeFinished = { value -> onVolumeChange(value, true) },
+                    contentDescription = "스톤 볼륨"
+                )
+            }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            RitualMiniCard(
-                icon = Icons.Rounded.NightsStay,
-                title = "수면 디밍",
-                subtitle = sleepSubtitle,
-                active = sleepActive,
-                pillChecked = sleepActive,
-                onPillChange = onSleepToggle,
-                onClick = onOpenTimers,
-                modifier = Modifier.weight(1f)
-            )
-            RitualMiniCard(
-                icon = Icons.Rounded.WbSunny,
-                title = "일출 기상",
-                subtitle = wakeSubtitle,
-                active = state.alarmEnabled,
-                pillChecked = state.alarmEnabled,
-                onPillChange = onWakeToggle,
-                onClick = onOpenTimers,
-                modifier = Modifier.weight(1f)
-            )
+            // ── 3. Bottom: compact ritual cards (both can be ON at the same time) ──
+            val sleep = state.sleepTimer
+            val sleepActive = sleep.isActive
+            val sleepSubtitle = if (sleepActive) {
+                val leftMin = ceil(sleep.remainingSeconds / 60.0).toInt().coerceAtLeast(1)
+                "${leftMin}분 남음 · 밝기 ${state.lampBrightness}%"
+            } else {
+                "${state.sleepMinutes}분 · 서서히 소등"
+            }
+            val rampMinutes = (state.alarmFadeSeconds / 60).coerceAtLeast(1)
+            val wakeTimeText = "%02d:%02d".format(state.alarmHour, state.alarmMinute)
+            val wakeSubtitle = when {
+                state.alarmEnabled && state.isAlarmRinging -> "일출 중 · 밝기 ${state.lampBrightness}%"
+                state.alarmEnabled -> "$wakeTimeText 대기 중"
+                else -> "$wakeTimeText · ${rampMinutes}분 전"
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RitualMiniCard(
+                    icon = Icons.Rounded.NightsStay,
+                    title = "수면 디밍",
+                    subtitle = sleepSubtitle,
+                    active = sleepActive,
+                    pillChecked = sleepActive,
+                    onPillChange = onSleepToggle,
+                    onClick = onOpenTimers,
+                    modifier = Modifier.weight(1f)
+                )
+                RitualMiniCard(
+                    icon = Icons.Rounded.WbSunny,
+                    title = "일출 기상",
+                    subtitle = wakeSubtitle,
+                    active = state.alarmEnabled,
+                    pillChecked = state.alarmEnabled,
+                    onPillChange = onWakeToggle,
+                    onClick = onOpenTimers,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }

@@ -14,9 +14,11 @@ import com.pantech.stonemanager.bluetooth.PacketLogEntry
 import com.pantech.stonemanager.bluetooth.StoneBluetoothClient
 import com.pantech.stonemanager.bluetooth.TransportChannel
 import com.pantech.stonemanager.data.AudioOutputMode
+import com.pantech.stonemanager.data.ColorSlots
 import com.pantech.stonemanager.data.StonePersistedSettings
 import com.pantech.stonemanager.data.StonePreferences
 import com.pantech.stonemanager.data.ThemePreference
+import com.pantech.stonemanager.data.WelcomeHomeRule
 import com.pantech.stonemanager.nfc.StoneNfcHandler
 import com.pantech.stonemanager.nfc.StoneNfcTagResult
 import com.pantech.stonemanager.protocol.AlphaSpeakCodec
@@ -136,7 +138,12 @@ data class StoneUiState(
     val themePreference: ThemePreference = ThemePreference.DARK,
     val diagnostics: StoneDiagnosticsState = StoneDiagnosticsState(),
     val packetLogs: List<PacketLogEntry> = emptyList(),
-    val lastDeviceMac: String = ""
+    val lastDeviceMac: String = "",
+
+    // v2.2.1: six editable saved colour slots (hex or empty) + 귀가 자동 웰컴
+    val savedColorSlots: List<String> = ColorSlots.DEFAULTS,
+    val welcomeHomeEnabled: Boolean = false,
+    val lastDisconnectedAtMs: Long = 0L
 )
 
 class StoneManager(private val appContext: Context) {
@@ -158,6 +165,14 @@ class StoneManager(private val appContext: Context) {
     private var alarmFadeJob: Job? = null
     private var pendingWelcomeAfterConnect: WelcomeLightType? = null
     private var lastManualColorSendAt = 0L
+
+    /**
+     * v2.2.1: the user pressed '제어 해제' on purpose. Kept for the whole app session (it lives in
+     * the Application-level manager, so backgrounding and returning no longer re-arms auto-connect)
+     * until an explicit 다시 연결 / connect() or a live connection clears it.
+     */
+    var manuallyDisconnected: Boolean = false
+        private set
 
     init {
         observePreferences()
@@ -205,20 +220,32 @@ class StoneManager(private val appContext: Context) {
             nfcWelcomeEnabled = prefs.nfcWelcomeEnabled,
             nfcWelcomeLight = prefs.nfcWelcomeLight,
             nfcWelcomeSoundEnabled = prefs.nfcWelcomeSoundEnabled,
-            themePreference = prefs.themePreference
+            themePreference = prefs.themePreference,
+            savedColorSlots = prefs.colorSlots,
+            welcomeHomeEnabled = prefs.welcomeHomeEnabled,
+            lastDisconnectedAtMs = prefs.lastDisconnectedAtMs
         )
     }
 
     private fun observeBluetooth() {
         scope.launch {
             bluetooth.status.collect { status ->
+                val previous = _state.value.connectionStatus
                 _state.value = _state.value.copy(
                     connectionStatus = status,
                     isA2dpConnected = bluetooth.isA2dpAudioConnected()
                 )
                 if (status == ConnectionStatus.CONNECTED) {
-                    onStoneConnected()
+                    // A live link means someone connected on purpose or NFC did: allow auto-connect again.
+                    manuallyDisconnected = false
+                    if (previous != ConnectionStatus.CONNECTED) {
+                        onStoneConnected()
+                    }
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.ERROR) {
+                    if (previous == ConnectionStatus.CONNECTED) {
+                        // Remember when the link really dropped so 귀가 자동 웰컴 can tell how long it was gone.
+                        recordDisconnectedNow()
+                    }
                     telemetryPollJob?.cancel()
                 }
             }
@@ -294,10 +321,12 @@ class StoneManager(private val appContext: Context) {
     fun stopScan() = bluetooth.stopScan()
 
     fun connect(address: String) {
+        manuallyDisconnected = false
         bluetooth.connect(address)
     }
 
     fun autoConnectLastOrPaired() {
+        manuallyDisconnected = false
         val lastMac = _state.value.lastDeviceMac
         if (lastMac.isNotBlank()) {
             bluetooth.connect(lastMac)
@@ -311,19 +340,47 @@ class StoneManager(private val appContext: Context) {
         }
     }
 
+    /** Closes the GAIA control link only — the A2DP speaker audio stays connected so music keeps playing. */
     fun disconnect() {
         cancelSleepTimer()
         bluetooth.disconnect()
+    }
+
+    /**
+     * v2.2.1 — 설정의 '제어 해제'. Releases the app lighting control (GAIA) only, leaves the
+     * Bluetooth speaker audio (A2DP) alone, and keeps auto-connect off for the rest of the session.
+     */
+    fun disconnectManually() {
+        manuallyDisconnected = true
+        _state.value = _state.value.copy(errorMessage = null)
+        cancelSleepTimer()
+        bluetooth.disconnect()
+    }
+
+    private fun recordDisconnectedNow() {
+        val now = System.currentTimeMillis()
+        _state.value = _state.value.copy(lastDisconnectedAtMs = now)
+        scope.launch { preferences.saveLastDisconnectedAt(now) }
+    }
+
+    private suspend fun clearLastDisconnectedAt() {
+        if (_state.value.lastDisconnectedAtMs != 0L) {
+            _state.value = _state.value.copy(lastDisconnectedAtMs = 0L)
+        }
+        preferences.saveLastDisconnectedAt(0L)
     }
 
     private fun onStoneConnected() {
         scope.launch {
             delay(150)
             requestInitialStatus()
-            pendingWelcomeAfterConnect?.let { welcome ->
-                pendingWelcomeAfterConnect = null
+            val pendingNfcWelcome = pendingWelcomeAfterConnect
+            pendingWelcomeAfterConnect = null
+            if (pendingNfcWelcome != null) {
                 delay(180)
-                triggerWelcomeEffect(welcome, playSound = _state.value.nfcWelcomeSoundEnabled)
+                triggerWelcomeEffect(pendingNfcWelcome, playSound = _state.value.nfcWelcomeSoundEnabled)
+            } else {
+                maybeTriggerWelcomeHome()
             }
             startTelemetryPolling()
             // Bring the speaker profile up next to the control link when the user wants STONE audio.
@@ -331,6 +388,27 @@ class StoneManager(private val appContext: Context) {
                 delay(400)
                 attemptA2dpConnect()
             }
+        }
+    }
+
+    /**
+     * v2.2.1 — 귀가 자동 웰컴: when the option is on and this reconnection follows a real disconnect
+     * at least 30 minutes ago, play the selected welcome lighting (+ sound) once. The marker is
+     * always cleared, so one absence never fires twice and a quick reconnect never fires at all.
+     */
+    private suspend fun maybeTriggerWelcomeHome() {
+        val cur = _state.value
+        val lastDisconnectedAt = cur.lastDisconnectedAtMs
+        if (lastDisconnectedAt <= 0L) return
+        val eligible = WelcomeHomeRule.shouldTrigger(
+            enabled = cur.welcomeHomeEnabled,
+            lastDisconnectedAtMs = lastDisconnectedAt,
+            nowMs = System.currentTimeMillis()
+        )
+        clearLastDisconnectedAt()
+        if (eligible) {
+            delay(220)
+            triggerWelcomeEffect(_state.value.nfcWelcomeLight, playSound = _state.value.nfcWelcomeSoundEnabled)
         }
     }
 
@@ -1058,6 +1136,8 @@ class StoneManager(private val appContext: Context) {
     }
 
     fun testWelcomeEffect(type: WelcomeLightType = _state.value.nfcWelcomeLight) {
+        // v2.2.1: never play the chime or light effect while the STONE is not connected.
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
         scope.launch {
             triggerWelcomeEffect(type, _state.value.nfcWelcomeSoundEnabled)
         }
@@ -1075,14 +1155,40 @@ class StoneManager(private val appContext: Context) {
     }
 
     private suspend fun triggerWelcomeEffect(type: WelcomeLightType, playSound: Boolean) {
-        if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-            send(AlphaSpeakCodec.setRunWelcomeLightReady(), "WELCOME_READY")
-            delay(50)
-            send(AlphaSpeakCodec.setRunWelcomeLightRun(type), "WELCOME_RUN(${type.name})")
-        }
+        // Guarded here too: the phone chime must only sound for a live STONE link.
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        send(AlphaSpeakCodec.setRunWelcomeLightReady(), "WELCOME_READY")
+        delay(50)
+        send(AlphaSpeakCodec.setRunWelcomeLightRun(type), "WELCOME_RUN(${type.name})")
         if (playSound) {
             StoneNfcHandler.playWelcomeChime()
         }
+    }
+
+    // --- v2.2.1: editable colour slots & 귀가 자동 웰컴 ---
+
+    /** Saves the colour currently on the wheel into slot [index] (replacing what was there). */
+    fun saveCurrentColorToSlot(index: Int) {
+        if (index !in 0 until ColorSlots.COUNT) return
+        val cur = _state.value
+        val hex = ColorSlots.hexOf(cur.lampRed, cur.lampGreen, cur.lampBlue)
+        val next = ColorSlots.withSlot(cur.savedColorSlots, index, hex)
+        _state.value = cur.copy(savedColorSlots = next)
+        scope.launch { preferences.saveColorSlots(next) }
+    }
+
+    /** Empties slot [index]. */
+    fun clearColorSlot(index: Int) {
+        if (index !in 0 until ColorSlots.COUNT) return
+        val cur = _state.value
+        val next = ColorSlots.withSlot(cur.savedColorSlots, index, null)
+        _state.value = cur.copy(savedColorSlots = next)
+        scope.launch { preferences.saveColorSlots(next) }
+    }
+
+    fun setWelcomeHomeEnabled(enabled: Boolean) {
+        _state.value = _state.value.copy(welcomeHomeEnabled = enabled)
+        scope.launch { preferences.saveWelcomeHomeEnabled(enabled) }
     }
 
     // --- Hidden CSR GAIA Diagnostics ---

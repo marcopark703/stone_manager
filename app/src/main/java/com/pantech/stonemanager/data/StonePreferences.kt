@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pantech.stonemanager.protocol.MoodColorType
@@ -59,7 +60,13 @@ data class StonePersistedSettings(
     val nfcWelcomeEnabled: Boolean = true,
     val nfcWelcomeLight: WelcomeLightType = WelcomeLightType.FIREFLY,
     val nfcWelcomeSoundEnabled: Boolean = true,
-    val themePreference: ThemePreference = ThemePreference.DARK
+    val themePreference: ThemePreference = ThemePreference.DARK,
+    /** v2.2.1: six editable saved colour slots under the colour wheel (empty string = empty slot). */
+    val colorSlots: List<String> = ColorSlots.DEFAULTS,
+    /** v2.2.1: 귀가 자동 웰컴 — run welcome lighting when reconnected after being away 30+ min. */
+    val welcomeHomeEnabled: Boolean = false,
+    /** Epoch ms of the last real disconnect, kept so a reconnection after 30+ min can be detected. */
+    val lastDisconnectedAtMs: Long = 0L
 )
 
 class StonePreferences(private val context: Context) {
@@ -88,6 +95,9 @@ class StonePreferences(private val context: Context) {
         val NFC_WELCOME_LIGHT = intPreferencesKey("nfc_welcome_light")
         val NFC_WELCOME_SOUND = booleanPreferencesKey("nfc_welcome_sound")
         val THEME_PREF = stringPreferencesKey("theme_pref")
+        val COLOR_SLOTS = stringPreferencesKey("color_slots")
+        val WELCOME_HOME_ENABLED = booleanPreferencesKey("welcome_home_enabled")
+        val LAST_DISCONNECTED_AT = longPreferencesKey("last_disconnected_at_ms")
     }
 
     val settingsFlow: Flow<StonePersistedSettings> = context.stoneDataStore.data.map { p ->
@@ -118,7 +128,10 @@ class StonePreferences(private val context: Context) {
             nfcWelcomeSoundEnabled = p[Keys.NFC_WELCOME_SOUND] ?: true,
             themePreference = runCatching {
                 ThemePreference.valueOf(p[Keys.THEME_PREF] ?: ThemePreference.DARK.name)
-            }.getOrDefault(ThemePreference.DARK)
+            }.getOrDefault(ThemePreference.DARK),
+            colorSlots = ColorSlots.parse(p[Keys.COLOR_SLOTS]),
+            welcomeHomeEnabled = p[Keys.WELCOME_HOME_ENABLED] ?: false,
+            lastDisconnectedAtMs = p[Keys.LAST_DISCONNECTED_AT] ?: 0L
         )
     }
 
@@ -194,5 +207,17 @@ class StonePreferences(private val context: Context) {
 
     suspend fun saveThemePreference(pref: ThemePreference) {
         context.stoneDataStore.edit { it[Keys.THEME_PREF] = pref.name }
+    }
+
+    suspend fun saveColorSlots(slots: List<String>) {
+        context.stoneDataStore.edit { it[Keys.COLOR_SLOTS] = ColorSlots.encode(slots) }
+    }
+
+    suspend fun saveWelcomeHomeEnabled(enabled: Boolean) {
+        context.stoneDataStore.edit { it[Keys.WELCOME_HOME_ENABLED] = enabled }
+    }
+
+    suspend fun saveLastDisconnectedAt(epochMs: Long) {
+        context.stoneDataStore.edit { it[Keys.LAST_DISCONNECTED_AT] = epochMs.coerceAtLeast(0L) }
     }
 }

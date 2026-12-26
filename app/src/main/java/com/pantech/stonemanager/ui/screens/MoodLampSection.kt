@@ -1,6 +1,7 @@
 package com.pantech.stonemanager.ui.screens
 
 import android.graphics.Color as AndroidColor
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,13 +22,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,14 +46,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.pantech.stonemanager.StoneUiState
+import com.pantech.stonemanager.bluetooth.ConnectionStatus
+import com.pantech.stonemanager.data.ColorSlots
 import com.pantech.stonemanager.protocol.AlertColorType
 import com.pantech.stonemanager.protocol.MoodColorType
 import com.pantech.stonemanager.protocol.WelcomeLightType
@@ -58,16 +75,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** The 6 curated swatches from the web app's colour wheel card. */
-private val SWATCHES: List<Triple<Int, Int, Int>> = listOf(
-    Triple(255, 190, 115), // #FFBE73 웜 앰버
-    Triple(255, 232, 200), // #FFE8C8 크림
-    Triple(240, 126, 104), // #F07E68 코랄
-    Triple(126, 192, 168), // #7EC0A8 세이지 민트
-    Triple(118, 162, 238), // #76A2EE 스카이
-    Triple(178, 142, 226)  // #B28EE2 라일락
-)
-
+/** Converts an HSL triple (0–360° hue, 0–1 saturation, 0–1 lightness) to a Compose Color. */
 private fun hsl(hue: Float, saturation: Float, lightness: Float): Color =
     Color(ColorUtils.HSLToColor(floatArrayOf(hue.coerceIn(0f, 360f), saturation, lightness)))
 
@@ -83,10 +91,10 @@ private val HUE_SWEEP: List<Color> = listOf(
 )
 
 /**
- * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 swatches, the
- * five built-in firmware patterns, and (v2.1.1) the hardware lighting effects: welcome lighting
- * (3 modes + welcome sound) and alert lighting (7 colours). No software colour animations and no
- * EQ / bass / 3D controls — both were removed from the web app and from the APK.
+ * 조명 tab (web `pane-ambient`): the draggable circular HSV colour wheel, the 6 editable saved
+ * colour slots underneath it (v2.2.1 — persisted in DataStore, tap applies / long-press or + −
+ * saves or clears), the five built-in firmware patterns, and the hardware lighting effects:
+ * welcome lighting (3 modes + welcome sound + 귀가 자동 웰컴) and alert lighting (7 colours).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,12 +102,22 @@ fun MoodLampSection(
     state: StoneUiState,
     onPatternSelect: (MoodColorType) -> Unit,
     onColorChange: (Int, Int, Int, Boolean) -> Unit,
+    onSaveColorSlot: (Int) -> Unit,
+    onClearColorSlot: (Int) -> Unit,
     onUpdateNfcConfig: (enabled: Boolean, light: WelcomeLightType, soundEnabled: Boolean) -> Unit,
+    onUpdateWelcomeHome: (Boolean) -> Unit,
     onTestWelcome: (WelcomeLightType) -> Unit,
     onTestAlert: (AlertColorType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStonePalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var selectedSlot by rememberSaveable { mutableStateOf(-1) }
+
+    fun toast(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -123,24 +141,56 @@ fun MoodLampSection(
                     onColorCommit = { r, g, b -> onColorChange(r, g, b, true) }
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    SWATCHES.forEach { (r, g, b) ->
-                        val swatch = Color(r, g, b)
-                        val isSelected = state.lampRed == r && state.lampGreen == g && state.lampBlue == b
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(swatch)
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.5.dp,
-                                    color = if (isSelected) palette.deepSage else palette.ink.copy(alpha = 0.2f),
-                                    shape = CircleShape
-                                )
-                                .clickable { onColorChange(r, g, b, true) }
-                        )
+                SavedColorSlotsRow(
+                    slots = state.savedColorSlots,
+                    lampRed = state.lampRed,
+                    lampGreen = state.lampGreen,
+                    lampBlue = state.lampBlue,
+                    selectedIndex = selectedSlot,
+                    onTapSlot = { index ->
+                        val rgb = ColorSlots.rgbOf(state.savedColorSlots.getOrNull(index))
+                        selectedSlot = index
+                        if (rgb != null) {
+                            onColorChange(rgb.first, rgb.second, rgb.third, true)
+                        }
+                    },
+                    onLongPressSlot = { index ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSaveColorSlot(index)
+                        selectedSlot = index
+                        toast("슬롯 ${index + 1}에 현재 색을 저장했어요")
+                    },
+                    onAdd = {
+                        val target = if (selectedSlot in 0 until ColorSlots.COUNT) {
+                            selectedSlot
+                        } else {
+                            state.savedColorSlots.indexOfFirst { it.isBlank() }
+                        }
+                        if (target < 0) {
+                            toast("바꿀 슬롯을 먼저 선택해 주세요")
+                        } else {
+                            onSaveColorSlot(target)
+                            selectedSlot = target
+                            toast("슬롯 ${target + 1}에 현재 색을 저장했어요")
+                        }
+                    },
+                    onRemove = {
+                        val slot = selectedSlot
+                        if (slot in 0 until ColorSlots.COUNT &&
+                            !state.savedColorSlots.getOrNull(slot).isNullOrBlank()
+                        ) {
+                            onClearColorSlot(slot)
+                            toast("슬롯 ${slot + 1}을 비웠어요")
+                        } else {
+                            toast("지울 슬롯을 먼저 선택해 주세요")
+                        }
                     }
-                }
+                )
+                Text(
+                    text = "점을 길게 누르면 현재 색이 저장돼요",
+                    fontSize = 10.5.sp,
+                    color = palette.faint
+                )
             }
         }
 
@@ -178,7 +228,7 @@ fun MoodLampSection(
             }
         }
 
-        // 웰컴 라이팅 (하드웨어 웰컴 효과 3종 + 웰컴 사운드)
+        // 웰컴 라이팅 (하드웨어 웰컴 효과 3종 + 웰컴 사운드 + 귀가 자동 웰컴)
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             CardLabel(title = "웰컴 라이팅", trailing = "3종")
             Spacer(modifier = Modifier.height(12.dp))
@@ -193,7 +243,12 @@ fun MoodLampSection(
                         selected = state.nfcWelcomeLight == light,
                         onClick = {
                             onUpdateNfcConfig(state.nfcWelcomeEnabled, light, state.nfcWelcomeSoundEnabled)
-                            onTestWelcome(light)
+                            if (state.connectionStatus == ConnectionStatus.CONNECTED) {
+                                onTestWelcome(light)
+                            } else {
+                                // v2.2.1 — never play the preview chime while the STONE is offline.
+                                toast("스톤이 연결된 상태에서만 미리 볼 수 있어요")
+                            }
                         }
                     )
                 }
@@ -216,6 +271,36 @@ fun MoodLampSection(
                         onUpdateNfcConfig(state.nfcWelcomeEnabled, state.nfcWelcomeLight, it)
                     },
                     contentDescription = "웰컴 사운드"
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = palette.border)
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "귀가 자동 웰컴",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "30분 이상 끊겼다가 다시 연결될 때 자동 실행",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = palette.muted
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                BrassPillSwitch(
+                    checked = state.welcomeHomeEnabled,
+                    onCheckedChange = onUpdateWelcomeHome,
+                    contentDescription = "귀가 자동 웰컴"
                 )
             }
         }
@@ -407,4 +492,143 @@ private fun colorAt(pos: Offset, wheelPx: Float): IntArray? {
     if (deg < 0f) deg += 360f
     val rgb = ColorUtils.HSLToColor(floatArrayOf(deg, 0.85f, 0.62f))
     return intArrayOf(AndroidColor.red(rgb), AndroidColor.green(rgb), AndroidColor.blue(rgb))
+}
+
+/**
+ * v2.2.1 — the six editable saved colour slots under the wheel.
+ *
+ * - Tap a filled slot → apply its colour to the wheel & speaker right away and select it.
+ * - Tap an empty slot → select it (the + button then saves the current wheel colour there).
+ * - Long-press any slot → save the current wheel colour into that slot.
+ * - + / − buttons beside the dots → save into the selected slot (or the first empty one) / clear it.
+ */
+@Composable
+private fun SavedColorSlotsRow(
+    slots: List<String>,
+    lampRed: Int,
+    lampGreen: Int,
+    lampBlue: Int,
+    selectedIndex: Int,
+    onTapSlot: (Int) -> Unit,
+    onLongPressSlot: (Int) -> Unit,
+    onAdd: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val palette = LocalStonePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (index in 0 until ColorSlots.COUNT) {
+                val hex = slots.getOrNull(index).orEmpty()
+                val rgb = ColorSlots.rgbOf(hex)
+                val selected = selectedIndex == index
+                val isCurrent = rgb != null &&
+                    rgb.first == lampRed && rgb.second == lampGreen && rgb.third == lampBlue
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (selected) {
+                                Modifier.border(1.5.dp, palette.deepSage, CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .pointerInput(hex, selected) {
+                            detectTapGestures(
+                                onTap = { onTapSlot(index) },
+                                onLongPress = { onLongPressSlot(index) }
+                            )
+                        }
+                        .semantics {
+                            contentDescription = if (rgb != null) {
+                                "저장 색 ${index + 1}, #${hex.uppercase()}"
+                            } else {
+                                "빈 색 슬롯 ${index + 1}"
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (rgb != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(rgb.first, rgb.second, rgb.third))
+                                .border(
+                                    width = if (isCurrent) 2.dp else 1.dp,
+                                    color = if (isCurrent) palette.deepSage else palette.ink.copy(alpha = 0.2f),
+                                    shape = CircleShape
+                                )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(palette.paper)
+                                .border(1.dp, palette.ink.copy(alpha = 0.2f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = palette.faint,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(18.dp)
+                .background(palette.border)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        SlotActionButton(
+            icon = Icons.Rounded.Add,
+            description = "현재 색을 선택한 슬롯에 저장",
+            onClick = onAdd
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        SlotActionButton(
+            icon = Icons.Rounded.Remove,
+            description = "선택한 슬롯 비우기",
+            onClick = onRemove
+        )
+    }
+}
+
+@Composable
+private fun SlotActionButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalStonePalette.current
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(palette.paper)
+            .border(1.dp, palette.ink.copy(alpha = 0.22f), CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.ink.copy(alpha = 0.8f),
+            modifier = Modifier.size(15.dp)
+        )
+    }
 }

@@ -56,10 +56,10 @@ private val SLEEP_PRESETS = listOf(15, 30, 45, 60)
 private val WAKE_RAMPS = listOf(5, 10, 15)
 
 /**
- * 타이머 tab (v2.2.0 copy pass): independent 수면 디밍 and 일출 기상 cards, each with its own
- * ON/OFF switch and a single inline live status line. No duplicate subtitles or explanatory
- * paragraphs. Final-ranked state/duration/time chips, the wake ramp and the phone alarm ringtone
- * picker stay as they were.
+ * 타이머 tab (v2.2.1 copy pass): independent 수면 디밍 and 일출 기상 cards, each with its own
+ * ON/OFF switch, one concise explanation line (restored after v2.2.0 felt too empty) and a single
+ * inline live status line (30분 남음 · 밝기 76% / 07:00 대기 중, or 꺼짐). Final-ranked state/duration/
+ * time chips, the wake ramp and the phone alarm ringtone picker stay as they were.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -129,6 +129,7 @@ fun ScheduleSection(
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             TimerCardHeader(
                 title = "수면 디밍",
+                description = "스톤 조명을 서서히 끄는 취침 타이머",
                 status = sleepStatusText,
                 active = sleep.isActive,
                 checked = sleep.isActive,
@@ -159,6 +160,7 @@ fun ScheduleSection(
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             TimerCardHeader(
                 title = "일출 기상",
+                description = "설정 시각 전부터 빛을 서서히 올리는 기상 알람",
                 status = wakeStatusText,
                 active = state.alarmEnabled,
                 checked = state.alarmEnabled,
@@ -337,10 +339,11 @@ fun ScheduleSection(
     }
 }
 
-/** Crisp card head: title + one inline live status line on the left, independent ON/OFF switch on the right. */
+/** Crisp card head: title + one concise description + one inline live status line on the left, ON/OFF switch on the right. */
 @Composable
 private fun TimerCardHeader(
     title: String,
+    description: String,
     status: String,
     active: Boolean,
     checked: Boolean,
@@ -363,6 +366,13 @@ private fun TimerCardHeader(
                 fontWeight = FontWeight.SemiBold,
                 color = palette.ink,
                 maxLines = 1
+            )
+            Text(
+                text = description,
+                fontSize = 11.5.sp,
+                color = palette.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = status,

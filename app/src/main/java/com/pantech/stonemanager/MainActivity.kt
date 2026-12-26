@@ -37,8 +37,9 @@ class MainActivity : ComponentActivity() {
     /** Pending launch/resume auto-connect attempt. */
     private var autoConnectJob: Job? = null
 
-    /** Set when the user disconnects on purpose; cleared on the next foreground session. */
-    private var userDisconnectedInSession = false
+    // v2.2.1: a manual '제어 해제' now lives in the Application-level StoneManager
+    // (`stoneManager.manuallyDisconnected`), so backgrounding and returning in the same app session
+    // no longer clears it and auto-connect stays off until the user taps 다시 연결.
 
     private var permissionSnapshot by mutableStateOf(
         PermissionSnapshot(
@@ -103,8 +104,7 @@ class MainActivity : ComponentActivity() {
                 onUserDisconnect = {
                     autoConnectJob?.cancel()
                     autoConnectJob = null
-                    userDisconnectedInSession = true
-                    stoneManager.disconnect()
+                    stoneManager.disconnectManually()
                 }
             )
         }
@@ -123,11 +123,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // A cancelled pending auto-connect dies with the foreground session, and the next session
-        // is allowed to auto-connect again.
+        // A cancelled pending auto-connect dies with the foreground session. The manual-disconnect
+        // flag is deliberately kept: it holds for the rest of this app session.
         autoConnectJob?.cancel()
         autoConnectJob = null
-        userDisconnectedInSession = false
         super.onStop()
     }
 
@@ -142,10 +141,8 @@ class MainActivity : ComponentActivity() {
         permissionSnapshot = snap
         if (!snap.bluetoothGranted) return
         stoneManager.refreshDevices()
-        if (stoneManager.state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-            // A live link means the user (or a previous attempt) connected: allow auto-connect again.
-            userDisconnectedInSession = false
-        }
+        // A live link means the user (or a previous attempt) connected: the manager itself clears
+        // the manual-disconnect flag when the status becomes CONNECTED.
         scheduleAutoConnectIfNeeded()
     }
 
@@ -159,7 +156,7 @@ class MainActivity : ComponentActivity() {
      * - waits for the saved device address from DataStore, which arrives asynchronously after launch
      */
     private fun scheduleAutoConnectIfNeeded() {
-        if (userDisconnectedInSession) return
+        if (stoneManager.manuallyDisconnected) return
         if (!permissionSnapshot.bluetoothGranted) return
         val status = stoneManager.state.value.connectionStatus
         if (status == ConnectionStatus.CONNECTED || status == ConnectionStatus.CONNECTING) return
@@ -170,7 +167,7 @@ class MainActivity : ComponentActivity() {
             // Give the manager's own preferences collector a beat to apply the saved address.
             delay(150L)
 
-            if (userDisconnectedInSession) return@launch
+            if (stoneManager.manuallyDisconnected) return@launch
             if (!permissionSnapshot.bluetoothGranted) return@launch
             val current = stoneManager.state.value
             if (current.connectionStatus == ConnectionStatus.CONNECTED ||
